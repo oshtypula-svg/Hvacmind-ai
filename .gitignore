@@ -1,0 +1,22 @@
+# macOS / Xcode
+.DS_Store
+xcuserdata/
+DerivedData/
+*.xcodeproj/
+!ios/*.xcodeproj/project.xcworkspace/xcshareddata/
+*.xcworkspace/xcuserdata/
+.swiftpm/
+.build/
+build/
+# Node
+node_modules/
+dist/
+.wrangler/
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+.dev.vars
+*.p8
+*.pem
+ios/HVACMind/Info.plist
