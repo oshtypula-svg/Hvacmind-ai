@@ -1,0 +1,19 @@
+{
+  "name": "@hvacmind/backend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "HVACMind AI backend: API contracts, AI provider abstraction, Supabase migrations. Cloudflare Worker added in Phase 2.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "test:db": "supabase/tests/run.sh"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  }
+}

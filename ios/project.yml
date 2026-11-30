@@ -1,0 +1,93 @@
+# XcodeGen spec. Generate the Xcode project with:  cd ios && xcodegen generate
+# (brew install xcodegen). The generated HVACMind.xcodeproj is not committed.
+name: HVACMind
+options:
+  bundleIdPrefix: com.auroradevelopmentgroup
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+packages:
+  HVACMindCore:
+    path: Packages/HVACMindCore
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: targeted
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+targets:
+  HVACMind:
+    type: application
+    platform: iOS
+    sources:
+      - path: HVACMind
+    dependencies:
+      - package: HVACMindCore
+    info:
+      path: HVACMind/Info.plist
+      properties:
+        CFBundleDisplayName: HVACMind AI
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen:
+          UIColorName: BrandSurface
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: HVACMind AI uses the camera to photograph equipment, nameplates, control boards and wiring that you choose to attach.
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.auroradevelopmentgroup.hvacmind
+        PRODUCT_NAME: HVACMind
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
+  HVACMindTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: HVACMindTests
+    dependencies:
+      - target: HVACMind
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.auroradevelopmentgroup.hvacmind.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/HVACMind.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HVACMind
+        BUNDLE_LOADER: $(TEST_HOST)
+  HVACMindUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: HVACMindUITests
+    dependencies:
+      - target: HVACMind
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.auroradevelopmentgroup.hvacmind.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: HVACMind
+schemes:
+  HVACMind:
+    build:
+      targets:
+        HVACMind: all
+        HVACMindTests: [test]
+        HVACMindUITests: [test]
+    test:
+      gatherCoverageData: true
+      targets:
+        - HVACMindTests
+        - HVACMindUITests
+        - package: HVACMindCore/HVACMindCoreTests
+    run:
+      config: Debug
