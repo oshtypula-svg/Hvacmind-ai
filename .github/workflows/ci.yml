@@ -57,4 +57,17 @@ jobs:
           xcodebuild test \
             -project HVACMind.xcodeproj -scheme HVACMind \
             -destination "id=$DEST" \
+            -resultBundlePath TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO -quiet 2>&1 | tee xcodebuild.log
+      - name: Export UI screenshots
+        if: always()
+        run: |
+          mkdir -p screenshots
+          xcrun xcresulttool export attachments --path TestResults.xcresult --output-path screenshots || true
+          ls screenshots | head -50
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-screenshots
+          path: ios/screenshots
+          retention-days: 14

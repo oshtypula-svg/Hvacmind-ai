@@ -7,8 +7,10 @@ struct HVACMindApp: App {
     @AppStorage(PreferenceKey.appearance) private var appearance: String = AppearancePreference.system.rawValue
 
     private let container: ModelContainer = {
+        // UI tests launch with -uiTesting so they start from an empty, throwaway store.
+        let inMemory = ProcessInfo.processInfo.arguments.contains("-uiTesting")
         do {
-            return try PersistenceSchema.makeContainer()
+            return try PersistenceSchema.makeContainer(inMemory: inMemory)
         } catch {
             // A corrupt store must not brick the app; fall back to memory and surface it in logs.
             print("HVACMind: persistent store unavailable, using in-memory store: \(error)")

@@ -64,16 +64,30 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/HVACMind.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HVACMind
         BUNDLE_LOADER: $(TEST_HOST)
+  HVACMindUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: HVACMindUITests
+    dependencies:
+      - target: HVACMind
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.auroradevelopmentgroup.hvacmind.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: HVACMind
 schemes:
   HVACMind:
     build:
       targets:
         HVACMind: all
         HVACMindTests: [test]
+        HVACMindUITests: [test]
     test:
       gatherCoverageData: true
       targets:
         - HVACMindTests
+        - HVACMindUITests
         - package: HVACMindCore/HVACMindCoreTests
     run:
       config: Debug
