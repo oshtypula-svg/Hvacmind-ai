@@ -59,7 +59,7 @@ public struct MockChatProvider: ChatStreamingProvider {
         }
     }
 
-    static func reply(for request: ChatRequest) -> String {
+    public static func reply(for request: ChatRequest) -> String {
         let last = request.turns.last(where: { $0.role == .user })
         let text = (last?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let preview = text.count > 140 ? String(text.prefix(140)) + "…" : text
@@ -94,7 +94,7 @@ public struct MockChatProvider: ChatStreamingProvider {
     }
 
     /// Splits text into word-ish tokens that preserve whitespace and newlines exactly.
-    static func tokenize(_ text: String) -> [String] {
+    public static func tokenize(_ text: String) -> [String] {
         var tokens: [String] = []
         var current = ""
         for ch in text {

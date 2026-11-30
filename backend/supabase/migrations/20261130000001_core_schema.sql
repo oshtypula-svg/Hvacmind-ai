@@ -461,10 +461,12 @@ create table public.plan_limits (
   max_attachment_bytes     bigint not null,
   updated_at               timestamptz not null default now()
 );
+-- Conservative starting points (see docs/COST_MANAGEMENT.md). Review against real usage
+-- before launch; change with an UPDATE, not a migration rewrite.
 insert into public.plan_limits values
-  ('free',      30,  150000,   3,  10,  800, 10485760, now()),
-  ('pro',      300, 3000000,  50, 200, 2000, 26214400, now()),
-  ('business', 300, 3000000,  50, 200, 2000, 26214400, now());
+  ('free',      20,   60000,   3,   5,  800, 10485760, now()),
+  ('pro',      100,  750000,  30, 100, 2000, 26214400, now()),
+  ('business', 100,  750000,  30, 100, 2000, 26214400, now());
 
 create table public.usage_events (
   id                  uuid primary key default gen_random_uuid(),
