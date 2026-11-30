@@ -1,0 +1,138 @@
+import SwiftUI
+import SwiftData
+import HVACMindCore
+
+/// Hosts the chat and the slide-over sidebar (phone layout). iPad will move to NavigationSplitView.
+struct RootView: View {
+    @Environment(AppDependencies.self) private var deps
+    @Environment(\.modelContext) private var context
+    @AppStorage(PreferenceKey.unitSystem) private var unitSystemRaw = UnitSystem.imperial.rawValue
+    @AppStorage(PreferenceKey.defaultMode) private var defaultModeRaw = AIMode.ask.rawValue
+
+    @State private var chat: ChatViewModel?
+    @State private var chatKey = UUID()
+    @State private var isSidebarOpen = false
+    @State private var route: SidebarRoute?
+
+    private var store: ConversationStore { ConversationStore(context: context, attachments: deps.attachmentStore) }
+
+    var body: some View {
+        GeometryReader { geo in
+            let drawerWidth = min(330, geo.size.width * 0.85)
+            ZStack(alignment: .leading) {
+                NavigationStack {
+                    Group {
+                        if let chat {
+                            ChatScreen(model: chat, onOpenSidebar: openSidebar, onNewChat: newChat)
+                                .id(chatKey)
+                        } else {
+                            Color.clear
+                        }
+                    }
+                    .navigationDestination(item: $route) { destination in
+                        RouteView(route: destination)
+                    }
+                }
+                .offset(x: isSidebarOpen ? drawerWidth : 0)
+                .allowsHitTesting(!isSidebarOpen)
+
+                // Edge swipe to open.
+                Color.clear
+                    .frame(width: 16)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 20).onEnded { v in
+                        if v.translation.width > 60 { openSidebar() }
+                    })
+                    .allowsHitTesting(!isSidebarOpen && route == nil)
+
+                if isSidebarOpen {
+                    Color.black.opacity(0.28)
+                        .ignoresSafeArea()
+                        .offset(x: drawerWidth)
+                        .onTapGesture { closeSidebar() }
+                        .accessibilityLabel("Close sidebar")
+                        .accessibilityAddTraits(.isButton)
+                }
+
+                SidebarView(
+                    currentConversationID: chat?.conversation?.id,
+                    onSelect: open,
+                    onNewChat: { newChat(); closeSidebar() },
+                    onRoute: { r in closeSidebar(); route = r },
+                    onDelete: delete
+                )
+                .frame(width: drawerWidth)
+                .offset(x: isSidebarOpen ? 0 : -drawerWidth - 20)
+                .gesture(DragGesture(minimumDistance: 20).onEnded { v in
+                    if v.translation.width < -60 { closeSidebar() }
+                })
+                .accessibilityHidden(!isSidebarOpen)
+            }
+        }
+        .onAppear { if chat == nil { newChat() } }
+    }
+
+    private func makeModel(for convo: ConversationRecord?) -> ChatViewModel {
+        let model = ChatViewModel(conversation: convo, store: store, provider: deps.chatProvider,
+                                  defaultMode: AIMode(rawValue: defaultModeRaw) ?? .ask)
+        model.unitSystem = UnitSystem(rawValue: unitSystemRaw) ?? .imperial
+        return model
+    }
+
+    private func newChat() {
+        chat?.stop()
+        chat = makeModel(for: nil)
+        chatKey = UUID()
+    }
+
+    private func open(_ convo: ConversationRecord) {
+        chat?.stop()
+        chat = makeModel(for: convo)
+        chatKey = UUID()
+        closeSidebar()
+    }
+
+    private func delete(_ convo: ConversationRecord) {
+        let isCurrent = chat?.conversation?.id == convo.id
+        if isCurrent { chat?.stop() }
+        store.delete(convo)
+        if isCurrent { newChat() }
+    }
+
+    private func openSidebar() {
+        withAnimation(.snappy(duration: 0.28)) { isSidebarOpen = true }
+    }
+
+    private func closeSidebar() {
+        withAnimation(.snappy(duration: 0.28)) { isSidebarOpen = false }
+    }
+}
+
+private struct RouteView: View {
+    let route: SidebarRoute
+
+    var body: some View {
+        switch route {
+        case .settings:
+            SettingsView()
+        case .diagnostics:
+            PlannedFeatureView(route: route, phase: "Phase 4",
+                               detail: "Structured diagnostic sessions that track symptoms, measurements, completed tests, confirmed findings and the final repair.")
+        case .equipment:
+            PlannedFeatureView(route: route, phase: "Phase 4",
+                               detail: "Scan nameplates with on-device text recognition, confirm the extracted fields, and save equipment you can link to conversations.")
+        case .documents:
+            PlannedFeatureView(route: route, phase: "Phase 3",
+                               detail: "Search authorized manufacturer documentation with page-level citations.")
+        case .tools:
+            PlannedFeatureView(route: route, phase: "Phase 5",
+                               detail: "Deterministic, unit-tested HVAC calculators: superheat, subcooling, Ohm's law, airflow, duct sizing and more.")
+        case .account:
+            PlannedFeatureView(route: route, phase: "Phase 2",
+                               detail: "Sign in to sync conversations securely across devices. Until then, everything stays on this device.")
+        case .subscription:
+            PlannedFeatureView(route: route, phase: "Phase 6",
+                               detail: "Free and Pro plans through the App Store. Pricing and limits are not final.")
+        }
+    }
+}
