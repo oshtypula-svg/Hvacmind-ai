@@ -8,6 +8,14 @@ import HVACMindCore
 struct ConversationStore {
     let context: ModelContext
     let attachments: AttachmentStore
+    /// Pushes renames, saves and deletes to the backend when signed in; nil in mock mode and tests.
+    var sync: ConversationSync?
+
+    init(context: ModelContext, attachments: AttachmentStore, sync: ConversationSync? = nil) {
+        self.context = context
+        self.attachments = attachments
+        self.sync = sync
+    }
 
     func createConversation(mode: AIMode = .ask) -> ConversationRecord {
         let convo = ConversationRecord(mode: mode)
@@ -21,19 +29,23 @@ struct ConversationStore {
         convo.title = String(trimmed.prefix(200))
         convo.updatedAt = .now
         save()
+        sync?.pushTitle(convo.id, title: convo.title)
     }
 
     func toggleSaved(_ convo: ConversationRecord) {
         convo.isSaved.toggle()
         save()
+        sync?.pushSaved(convo.id, isSaved: convo.isSaved)
     }
 
     func delete(_ convo: ConversationRecord) {
         for message in convo.messages {
             for attachment in message.attachments { attachments.delete(fileName: attachment.fileName) }
         }
+        let id = convo.id
         context.delete(convo)
         save()
+        sync?.pushDelete(id)
     }
 
     func deleteAll() throws {

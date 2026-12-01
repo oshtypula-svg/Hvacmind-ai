@@ -1,0 +1,183 @@
+/**
+ * In-memory stand-in for the parts of Supabase the Worker uses (PostgREST filters it sends,
+ * the usage_snapshot RPC and the JWKS endpoint). Row-level security is approximated:
+ * requests made with a user JWT only see rows whose user_id (or id for profiles) is that user.
+ * TEST DATA ONLY.
+ */
+type Row = Record<string, unknown>;
+
+export const SUPABASE_URL = "https://test-project.supabase.co";
+export const PUBLISHABLE = "sb_publishable_TEST";
+export const SECRET = "sb_secret_TEST";
+
+export interface Keys { privateKey: CryptoKey; jwk: JsonWebKey & { kid: string; alg: string } }
+
+export async function makeKeys(kid = "test-key-1"): Promise<Keys> {
+  const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const pub = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  return { privateKey: pair.privateKey, jwk: { ...pub, kid, alg: "ES256" } };
+}
+
+const b64url = (b: Uint8Array | string) =>
+  Buffer.from(typeof b === "string" ? new TextEncoder().encode(b) : b).toString("base64url");
+
+export async function signJwt(keys: Keys, claims: Row, header: Row = {}): Promise<string> {
+  const h = b64url(JSON.stringify({ alg: "ES256", typ: "JWT", kid: keys.jwk.kid, ...header }));
+  const p = b64url(JSON.stringify(claims));
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.privateKey, new TextEncoder().encode(`${h}.${p}`)));
+  return `${h}.${p}.${b64url(sig)}`;
+}
+
+export function userClaims(sub: string, overrides: Row = {}): Row {
+  return {
+    sub, role: "authenticated", aud: "authenticated", iss: `${SUPABASE_URL}/auth/v1`,
+    exp: Math.floor(Date.now() / 1000) + 3600, email: `${sub.slice(0, 4)}@test.invalid`, ...overrides,
+  };
+}
+
+export class FakeSupabase {
+  tables: Record<string, Row[]> = {
+    profiles: [], subscriptions: [], plan_limits: [], ai_provider_configurations: [], conversations: [],
+    messages: [], usage_events: [], response_feedback: [],
+  };
+  calls: { method: string; path: string; admin: boolean }[] = [];
+  private clock = Date.parse("2026-12-01T10:00:00Z");
+  private readonly keys: Keys;
+  constructor(keys: Keys) {
+    this.keys = keys;
+    this.tables.plan_limits = [
+      { plan: "free", daily_chat_requests: 20, monthly_output_tokens: 300000, daily_image_analyses: 3, max_output_tokens: 4000 },
+      { plan: "pro", daily_chat_requests: 100, monthly_output_tokens: 750000, daily_image_analyses: 30, max_output_tokens: 8000 },
+    ];
+    this.tables.ai_provider_configurations = [
+      cfgRow("anthropic", "claude-haiku-5-5", "chat_simple", 10, "ANTHROPIC_API_KEY", 0.1, 0.5),
+      cfgRow("anthropic", "claude-sonnet-5-5", "chat_complex", 10, "ANTHROPIC_API_KEY", 2, 10),
+      cfgRow("anthropic", "claude-haiku-5-5", "chat_complex", 20, "ANTHROPIC_API_KEY", 0.1, 0.5),
+      cfgRow("mock", "mock-1", "chat_simple", 1000, null, 0, 0),
+      cfgRow("mock", "mock-1", "chat_complex", 1000, null, 0, 0),
+    ];
+  }
+
+  addUser(id: string): void { this.tables.profiles!.push({ id, display_name: "TEST User", app_role: "user" }); }
+
+  now(): string { this.clock += 1000; return new Date(this.clock).toISOString(); }
+
+  fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    const method = (init.method ?? "GET").toUpperCase();
+    if (url.pathname === "/auth/v1/.well-known/jwks.json") return Response.json({ keys: [this.keys.jwk] });
+    const headers = new Headers(init.headers);
+    const admin = headers.get("apikey") === SECRET;
+    if (!admin && headers.get("apikey") !== PUBLISHABLE) return Response.json({ message: "bad key" }, { status: 401 });
+    if (admin && headers.has("authorization")) return Response.json({ message: "new secret keys are not bearer tokens" }, { status: 401 });
+    const sub = admin ? null : subFromBearer(headers.get("authorization"));
+    const path = url.pathname.replace("/rest/v1/", "");
+    this.calls.push({ method, path, admin });
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    const prefer = headers.get("prefer") ?? "";
+
+    if (path === "rpc/usage_snapshot") {
+      if (!admin) return Response.json({ code: "42501" }, { status: 403 });
+      const uid = body.p_user_id;
+      const day = "2026-12-01";
+      const ev = this.tables.usage_events!;
+      return Response.json([{
+        daily_chat_requests: ev.filter((e) => e.user_id === uid && e.event_type === "chat" && String(e.created_at).startsWith(day)).length,
+        monthly_output_tokens: ev.filter((e) => e.user_id === uid).reduce((s, e) => s + Number(e.output_tokens ?? 0), 0),
+        global_spend_today_usd: ev.reduce((s, e) => s + Number(e.estimated_cost_usd ?? 0), 0),
+      }]);
+    }
+
+    const table = this.tables[path];
+    if (!table) return Response.json({ message: "unknown table" }, { status: 404 });
+    const visible = (r: Row) => admin || (path === "profiles" ? r.id === sub : r.user_id === sub);
+    const filters = parseFilters(url.searchParams);
+    const match = (r: Row) => visible(r) && filters.every((f) => f(r));
+
+    if (method === "GET") {
+      let rows = table.filter(match);
+      const order = url.searchParams.get("order");
+      if (order) {
+        const [col, dir] = order.split(",")[0]!.split(".");
+        rows = [...rows].sort((a, b) => (String(a[col!]) < String(b[col!]) ? -1 : String(a[col!]) > String(b[col!]) ? 1 : 0) * (dir === "desc" ? -1 : 1));
+      }
+      const limit = url.searchParams.get("limit");
+      if (limit) rows = rows.slice(0, Number(limit));
+      return Response.json(rows.map((r) => ({ ...r })));
+    }
+    if (method === "POST") {
+      const items: Row[] = Array.isArray(body) ? body : [body];
+      const out: Row[] = [];
+      for (const item of items) {
+        if (!admin && path !== "profiles" && item.user_id !== sub) return Response.json({ code: "42501" }, { status: 403 });
+        const conflictCols = (url.searchParams.get("on_conflict") ?? "id").split(",");
+        const existing = table.find((r) => conflictCols.every((c) => item[c] !== undefined && r[c] === item[c]));
+        if (existing) {
+          if (prefer.includes("ignore-duplicates")) continue;
+          if (prefer.includes("merge-duplicates")) { Object.assign(existing, item); out.push(existing); continue; }
+          return Response.json({ code: "23505" }, { status: 409 });
+        }
+        const ts = this.now();
+        const row: Row = { id: crypto.randomUUID(), created_at: ts, updated_at: ts, ...defaults(path, ts), ...item };
+        table.push(row);
+        if (path === "messages") {
+          const conv = this.tables.conversations!.find((c) => c.id === row.conversation_id);
+          if (conv) conv.last_message_at = row.created_at;
+        }
+        out.push(row);
+      }
+      return Response.json(out, { status: 201 });
+    }
+    if (method === "PATCH") {
+      const rows = table.filter(match);
+      for (const r of rows) Object.assign(r, body, { updated_at: this.now() });
+      return Response.json(rows);
+    }
+    if (method === "DELETE") {
+      const rows = table.filter(match);
+      this.tables[path] = table.filter((r) => !rows.includes(r));
+      if (path === "conversations") this.tables.messages = this.tables.messages!.filter((m) => !rows.some((c) => c.id === m.conversation_id));
+      return Response.json(rows);
+    }
+    return Response.json({ message: "unsupported" }, { status: 405 });
+  };
+}
+
+function cfgRow(provider: string, model: string, purpose: string, priority: number, secret: string | null, inp: number, out: number): Row {
+  return {
+    provider, model, purpose, enabled: true, priority, secret_name: secret, max_output_tokens: purpose === "chat_complex" ? 8000 : 4000,
+    timeout_ms: 30000, input_cost_per_mtok_usd: String(inp), output_cost_per_mtok_usd: String(out),
+  };
+}
+
+function defaults(table: string, ts: string): Row {
+  if (table === "conversations") return { title: "New conversation", mode: "ask", is_saved: false, user_equipment_id: null, diagnostic_session_id: null, last_message_at: ts };
+  if (table === "messages") return { status: "complete", mode: null, replaces_message_id: null };
+  return {};
+}
+
+function subFromBearer(h: string | null): string | null {
+  const t = h?.replace(/^Bearer /, "");
+  if (!t) return null;
+  try { return JSON.parse(Buffer.from(t.split(".")[1]!, "base64url").toString()).sub ?? null; } catch { return null; }
+}
+
+function parseFilters(params: URLSearchParams): ((r: Row) => boolean)[] {
+  const skip = new Set(["select", "order", "limit", "on_conflict", "or"]);
+  const out: ((r: Row) => boolean)[] = [];
+  for (const [col, expr] of params) {
+    if (skip.has(col)) continue;
+    const dot = expr.indexOf(".");
+    const op = expr.slice(0, dot);
+    const val = expr.slice(dot + 1);
+    switch (op) {
+      case "eq": out.push((r) => String(r[col]) === val); break;
+      case "in": { const set = new Set(val.replace(/^\(|\)$/g, "").split(",")); out.push((r) => set.has(String(r[col]))); break; }
+      case "gt": out.push((r) => String(r[col]) > val); break;
+      case "gte": out.push((r) => String(r[col]) >= val); break;
+      case "lt": out.push((r) => String(r[col]) < val); break;
+      default: throw new Error(`fake supabase: unsupported filter ${op}`);
+    }
+  }
+  return out;
+}

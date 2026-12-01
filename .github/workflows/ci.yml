@@ -26,6 +26,11 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Bundle the Worker (dry run, no deploy)
+        run: npm run build:check
+      - name: Scan repository for committed secrets
+        working-directory: .
+        run: bash scripts/check-secrets.sh
       - name: Install PostgreSQL 16 + pgvector
         run: |
           sudo apt-get update
@@ -58,7 +63,10 @@ jobs:
             -project HVACMind.xcodeproj -scheme HVACMind \
             -destination "id=$DEST" \
             -resultBundlePath TestResults.xcresult \
+            -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO -quiet 2>&1 | tee xcodebuild.log
+      - name: Scan the built app for secrets
+        run: bash ../scripts/check-secrets.sh build/Build/Products/Debug-iphonesimulator/HVACMind.app
       - name: Export UI screenshots
         if: always()
         run: |

@@ -31,19 +31,33 @@ public struct AttachmentDescriptor: Sendable, Equatable {
     }
 }
 
+/// What the user did to trigger a reply. The backend keeps its own copy of the history, so the
+/// remote provider sends only the newest user message plus this intent.
+public enum ChatIntent: Sendable, Equatable {
+    case send
+    case regenerate
+    case edit(replacing: UUID)
+}
+
 public struct ChatRequest: Sendable {
     public var conversationID: UUID
     public var turns: [ChatTurn]
     public var mode: AIMode
     public var research: Bool
     public var unitSystem: UnitSystem
+    /// Id of the newest user message; the backend uses it as the idempotency key.
+    public var userMessageID: UUID?
+    public var intent: ChatIntent
 
-    public init(conversationID: UUID, turns: [ChatTurn], mode: AIMode, research: Bool, unitSystem: UnitSystem) {
+    public init(conversationID: UUID, turns: [ChatTurn], mode: AIMode, research: Bool, unitSystem: UnitSystem,
+                userMessageID: UUID? = nil, intent: ChatIntent = .send) {
         self.conversationID = conversationID
         self.turns = turns
         self.mode = mode
         self.research = research
         self.unitSystem = unitSystem
+        self.userMessageID = userMessageID
+        self.intent = intent
     }
 }
 
