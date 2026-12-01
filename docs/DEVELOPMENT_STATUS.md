@@ -1,6 +1,6 @@
 # Development status
 
-_Last updated: 2026-11-30 · Version 0.1.0 · Phases 0 and 1_
+_Last updated: 2026-12-01 · Version 0.2.0 · Phases 0–1 done, Phase 2 code complete (not deployed)_
 
 ## Summary
 
@@ -8,7 +8,7 @@ _Last updated: 2026-11-30 · Version 0.1.0 · Phases 0 and 1_
 |---|---|
 | 0 Architecture and planning | ✅ Complete, awaiting owner review |
 | 1 Native iOS foundation | ✅ Code complete; builds and all tests pass on CI (iOS Simulator, Xcode 16 / iOS 26 runtime). Awaiting owner hands-on check in Xcode. |
-| 2 Backend and AI | Not started (needs owner approval to create Supabase/Cloudflare/AI provider accounts) |
+| 2 Backend and AI | 🟡 Code complete and tested; waiting on owner account steps in `docs/SETUP_PHASE2.md` (free Supabase org, Apple, Anthropic key, Worker deploy) |
 | 3–6 | Not started |
 
 ## Completed functionality
@@ -27,7 +27,15 @@ _Last updated: 2026-11-30 · Version 0.1.0 · Phases 0 and 1_
 - Local storage: SwiftData conversations/messages/attachments; attachment files with complete file protection, excluded from backup; images downscaled to 2048 px and re-encoded (metadata stripped); PDF validation.
 - Mock streaming provider (`HVACMindCore`), clearly labeled, with realistic timing and cancellation.
 
-## Test results (CI run on commit `d26a86e`)
+**Phase 2 (backend and AI)**
+- Cloudflare Worker API: health, me, usage, conversations CRUD (RLS with the caller's JWT), SSE chat stream, cancel, feedback. Request ids, structured errors, 64 KB body limit.
+- Supabase JWT verification via JWKS (ES256/RS256) with optional legacy HS256.
+- Anthropic adapter (official SDK): Haiku 5.5 for ask/learning (effort low), Sonnet 5.5 for diagnostic/research (effort medium) with Haiku fallback; hidden adaptive thinking; prompt caching; refusal-before-text falls back, refusal-after-text ends the answer.
+- Cost controls: kill switch, per-user burst limit, plan quotas, global daily spend cap ($5 default), usage events with cost.
+- iOS: Sign in with Apple → Supabase, Keychain session with refresh, RemoteChatProvider, conversation sync, Account screen. Offline mock when backend settings are empty.
+- CI: Worker bundle dry run and secret scans of the repo and the built app.
+
+## Test results (Phase 1 CI run on commit `d26a86e`)
 
 | Suite | Result |
 |---|---|
@@ -39,7 +47,11 @@ _Last updated: 2026-11-30 · Version 0.1.0 · Phases 0 and 1_
 
 Screenshots are attached to each CI run as the `ios-screenshots` artifact (Actions tab → run → Artifacts).
 
+Phase 2 additions: backend 42/42 (Worker, Anthropic adapter, core), database 40/40, new `HVACMindCore` networking/auth tests (run in CI).
+
 ## Pending tasks
+
+- Owner: Phase 2 account steps in `docs/SETUP_PHASE2.md`.
 
 - Owner: run the app in Xcode on a simulator and a device, review look and feel.
 - Owner decisions for Phase 2: AI provider to start with, Supabase + Cloudflare account creation, domain.
@@ -51,7 +63,12 @@ Screenshots are attached to each CI run as the `ios-screenshots` artifact (Actio
 - Editing a message drops the attachments of the edited message (re-attach to resend).
 - Markdown: inline LaTeX (`$…$`) renders as plain text; display formulas render in a styled monospace/serif block, not typeset math.
 - Phone layout only (`TARGETED_DEVICE_FAMILY = 1`); iPad layout planned.
-- No sync, accounts or real AI yet by design.
+- Photos and PDFs are not analyzed by the server yet; with the backend on, the app says so instead of sending them (Phase 4 adds upload + vision).
+- Feedback (thumbs) is stored on the device only; not sent to the server yet.
+- Sync downloads conversations missing on the device and pushes rename/save/delete; it does not merge new messages into a conversation that already exists on both devices.
+- Conversations started in the offline prototype keep their old messages on the device; the server only knows messages sent after sign-in.
+- The cancel endpoint only works when it reaches the same Worker instance; closing the connection (what the app does) always works.
+- Sign in with Apple needs a paid Apple Developer Program membership.
 - Local data is not encrypted beyond iOS Data Protection (adequate for Phase 1; revisit for sensitive customer data).
 
 ## Technical decisions (log)
@@ -63,3 +80,6 @@ Screenshots are attached to each CI run as the `ios-screenshots` artifact (Actio
 | 2026-11-30 | Text + CHECK instead of Postgres enums; RLS forced on all tables; assistant messages and citations backend-only. |
 | 2026-11-30 | Conservative default plan limits (Free 20 req/day; Pro 100 req/day, 750k output tokens/month) pending real usage data. |
 | 2026-11-30 | Swift 5 language mode with targeted strict concurrency. |
+| 2026-12-01 | Owner chose Anthropic (Haiku 5.5 + Sonnet 5.5), Sign in with Apple, and a separate free Supabase organization (the existing one is Pro, so a new project there would cost money). |
+| 2026-12-01 | Worker reaches Postgres through PostgREST (no driver, no Hyperdrive); user-scoped calls use the caller's JWT so RLS applies, secret key only for backend-only writes. |
+| 2026-12-01 | Plan limits raised for thinking models: max output 4000 (free) / 8000 (paid) tokens, free monthly output 300k tokens. |

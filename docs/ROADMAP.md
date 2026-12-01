@@ -10,7 +10,7 @@ Each phase ends with tests passing in CI, `DEVELOPMENT_STATUS.md` updated, and a
 - SwiftUI app: home, slide-over sidebar, chat with streaming Markdown (tables, code, formulas), local SwiftData history, search/rename/delete/save, attachments (camera, photos, PDF), settings (theme, units, default mode), light/dark, mock streaming provider.
 - Exit: app builds and tests pass on macOS CI and owner's Xcode; owner runs it on Simulator/device.
 
-## Phase 2: Backend and AI
+## Phase 2: Backend and AI (code complete 2026-12-01; deploy pending owner setup)
 1. Create Supabase project (approval), apply migrations, verify RLS on a branch.
 2. Cloudflare Worker: `/v1/me`, conversations CRUD, `/v1/chat/stream` with SSE, cancel endpoint, request ids, structured errors, size limits, rate limiting (Durable Object or KV counter).
 3. One real provider adapter (recommendation: Anthropic, Haiku 5.5 for simple + Sonnet 5.5 for diagnostics), plus the mock adapter for staging.
