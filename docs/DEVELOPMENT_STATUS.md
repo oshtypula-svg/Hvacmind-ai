@@ -47,7 +47,7 @@ _Last updated: 2026-12-01 · Version 0.2.0 · Phases 0–1 done, Phase 2 code co
 
 Screenshots are attached to each CI run as the `ios-screenshots` artifact (Actions tab → run → Artifacts).
 
-Phase 2 additions: backend 42/42 (Worker, Anthropic adapter, core), database 40/40, new `HVACMindCore` networking/auth tests (run in CI).
+Phase 2 additions: backend 42/42 (Worker, Anthropic adapter, core), database 40/40, `HVACMindCore` 28/28 including 13 new networking/auth tests, app unit + UI tests green on macOS CI (commit `bcee3f9`).
 
 ## Pending tasks
 
