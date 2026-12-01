@@ -29,7 +29,9 @@ export type ContentPart =
 export interface ChatTurn { role: "user" | "assistant"; content: ContentPart[] }
 
 export interface GenerateRequest {
-  system: string;                   // server-assembled; clients never supply system text
+  system: string;
+  /** Short label of the route (e.g. mode) — adapters may use it to pick effort. Never user text. */
+  effort?: "low" | "medium" | "high";                   // server-assembled; clients never supply system text
   turns: ChatTurn[];
   maxOutputTokens: number;
   temperature?: number;
@@ -41,7 +43,7 @@ export type ProviderStreamEvent =
   | { type: "usage"; inputTokens: number; outputTokens: number }
   | { type: "finish"; reason: "stop" | "length" | "cancelled" | "content_filter" };
 
-export type ProviderErrorKind = "auth" | "rate_limit" | "timeout" | "unavailable" | "bad_request" | "cancelled";
+export type ProviderErrorKind = "auth" | "rate_limit" | "timeout" | "unavailable" | "bad_request" | "cancelled" | "refused";
 
 export class ProviderError extends Error {
   readonly provider: ProviderId;
