@@ -87,3 +87,25 @@ Event order: `meta` → (`mode_suggestion`)? → `delta`* interleaved with `cita
 Cancellation: closing the connection or calling the cancel endpoint aborts the provider request; the partial reply is saved with status `stopped` and the tokens generated are billed to usage.
 
 Edit/regenerate: `replaces_message_id` (edit-and-resend: server soft-truncates later messages) or `regenerate: true` (replace last assistant reply).
+
+## Phase 2 implementation notes (v1, 2026-12-01)
+
+Implemented in `backend/src/worker`: `GET /v1/health` (no auth), `GET /v1/me`, `GET /v1/usage`,
+conversations CRUD, `POST /v1/chat/stream`, `POST /v1/chat/{request_id}/cancel`, `POST /v1/messages/{id}/feedback`.
+Not yet implemented (return 404): conversation search (the app searches locally), attachments, equipment,
+documents, diagnostics, subscriptions, account export/deletion.
+
+Chat stream behaviour:
+- `conversation_id` may be new: the conversation is created for the caller on the first message.
+- `client_message_id` becomes the user message's id. Re-sending the same id with the same text is a retry
+  (the earlier reply is replaced); the same id with different text is `409 conflict`.
+- `regenerate: true` replaces the last reply to the last user message (`content` ignored).
+- `replaces_message_id` deletes the edited message and everything after it, then answers the new text.
+- `attachment_ids` is rejected with `400 validation_failed` until server-side image/PDF analysis ships.
+- `mode: "engineering"` is rejected until the deterministic calculators exist.
+- Order of checks before any AI call: kill switch (`503 ai_disabled`) → burst limit (`429`) →
+  global daily spend cap (`503 provider_unavailable`, `retry-after: 3600`) → plan quota (`402 quota_exceeded`).
+- If no provider can start, the response is a plain JSON error (`503`/`504`), not an SSE stream.
+- Errors after streaming began arrive as an `error` event followed by `done` with `finish_reason: "error"`.
+- Cancel: closing the connection always stops generation and saves the partial reply as `stopped`.
+  The cancel endpoint works when it reaches the same Worker instance and returns `cancelled: false` otherwise.

@@ -1,0 +1,24 @@
+// Cloudflare Worker for the HVACMind API. Deploy: `npx wrangler deploy` (see docs/SETUP_PHASE2.md).
+// Secrets are NOT in this file. Set them with:
+//   npx wrangler secret put SUPABASE_SECRET_KEY
+//   npx wrangler secret put ANTHROPIC_API_KEY
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hvacmind-api",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "vars": {
+    "ENVIRONMENT": "development",
+    "SUPABASE_URL": "",
+    "SUPABASE_PUBLISHABLE_KEY": "",
+    "AI_DISABLED": "false",
+    "ALLOW_MOCK_PROVIDER": "false",
+    "GLOBAL_DAILY_SPEND_CAP_USD": "5"
+  },
+  // Per-user burst limit: 10 chat requests per 60 seconds (free on Workers).
+  "ratelimits": [
+    { "name": "CHAT_RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }
+  ]
+}

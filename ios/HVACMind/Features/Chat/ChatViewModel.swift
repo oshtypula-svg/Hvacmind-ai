@@ -104,7 +104,8 @@ final class ChatViewModel {
         convo.updatedAt = .now
         store.save()
 
-        startAssistantReply(in: convo)
+        startAssistantReply(in: convo, userMessageID: userMessage.id,
+                            intent: replacedID.map { ChatIntent.edit(replacing: $0) } ?? .send)
     }
 
     func stop() {
@@ -115,7 +116,8 @@ final class ChatViewModel {
     func regenerate(_ message: MessageRecord) {
         guard !isStreaming, let convo = conversation, message.role == .assistant else { return }
         store.truncate(convo, from: message)
-        startAssistantReply(in: convo)
+        let lastUser = convo.orderedMessages.last(where: { $0.role == .user })
+        startAssistantReply(in: convo, userMessageID: lastUser?.id, intent: .regenerate)
     }
 
     func beginEditing(_ message: MessageRecord) {
@@ -134,7 +136,7 @@ final class ChatViewModel {
         store.save()
     }
 
-    private func startAssistantReply(in convo: ConversationRecord) {
+    private func startAssistantReply(in convo: ConversationRecord, userMessageID: UUID?, intent: ChatIntent) {
         sequence += 1
         let assistant = MessageRecord(role: .assistant, content: "", status: .streaming, sequence: sequence,
                                       isMock: provider.isMock, mode: mode)
@@ -150,7 +152,8 @@ final class ChatViewModel {
                                          fileURL: store.attachments.url(for: a.fileName))
                 })
             }
-        let request = ChatRequest(conversationID: convo.id, turns: turns, mode: mode, research: researchEnabled, unitSystem: unitSystem)
+        let request = ChatRequest(conversationID: convo.id, turns: turns, mode: mode, research: researchEnabled, unitSystem: unitSystem,
+                                  userMessageID: userMessageID, intent: intent)
         let provider = self.provider
         isStreaming = true
         errorMessage = nil

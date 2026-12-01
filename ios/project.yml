@@ -14,7 +14,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: targeted
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
@@ -22,6 +22,9 @@ targets:
   HVACMind:
     type: application
     platform: iOS
+    configFiles:
+      Debug: Config/Backend.xcconfig
+      Release: Config/Backend.xcconfig
     sources:
       - path: HVACMind
     dependencies:
@@ -42,6 +45,10 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSCameraUsageDescription: HVACMind AI uses the camera to photograph equipment, nameplates, control boards and wiring that you choose to attach.
         ITSAppUsesNonExemptEncryption: false
+        # Public backend settings from Config/Backend.xcconfig (empty = offline mock build).
+        HVACMindAPIHost: $(HVACMIND_API_HOST)
+        HVACMindSupabaseRef: $(HVACMIND_SUPABASE_REF)
+        HVACMindSupabasePublishableKey: $(HVACMIND_SUPABASE_PUBLISHABLE_KEY)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.auroradevelopmentgroup.hvacmind
@@ -50,6 +57,7 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: HVACMind.entitlements
         GENERATE_INFOPLIST_FILE: NO
   HVACMindTests:
     type: bundle.unit-test

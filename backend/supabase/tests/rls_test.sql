@@ -194,4 +194,21 @@ update public.user_preferences set conversation_retention_days = 30 where user_i
 update public.conversations set last_message_at = now() - interval '45 days' where user_id = '00000000-0000-0000-0000-00000000000b';
 select pg_temp.expect_eq(public.purge_expired_conversations(), 1, 'retention purge deletes expired conversation');
 
+-- Phase 2: usage snapshot is backend-only ------------------------------------
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000b', false);
+set role authenticated;
+select pg_temp.expect_denied($$select * from public.usage_snapshot('00000000-0000-0000-0000-00000000000b')$$, 'users cannot call usage_snapshot');
+update public.ai_provider_configurations set enabled = false;  -- RLS: affects no rows
+reset role;
+set role service_role;
+select pg_temp.expect_eq((select count(*) from public.ai_provider_configurations where not enabled), 0, 'users cannot change provider configuration');
+insert into public.usage_events (user_id, request_id, event_type, output_tokens, estimated_cost_usd)
+  values ('00000000-0000-0000-0000-00000000000b', 'req-snap-1', 'chat', 120, 0.25),
+         ('00000000-0000-0000-0000-00000000000b', 'req-snap-2', 'chat', 80, 0.50);
+select pg_temp.expect_eq((select daily_chat_requests from public.usage_snapshot('00000000-0000-0000-0000-00000000000b')), 2, 'usage_snapshot counts today''s chat requests');
+select pg_temp.expect_eq((select monthly_output_tokens from public.usage_snapshot('00000000-0000-0000-0000-00000000000b')), 200, 'usage_snapshot sums monthly output tokens');
+select pg_temp.expect_eq((select (global_spend_today_usd * 100)::bigint from public.usage_snapshot('00000000-0000-0000-0000-00000000000b')), 75, 'usage_snapshot sums global spend today');
+select pg_temp.expect_eq((select count(*) from public.ai_provider_configurations where secret_name is not null and secret_name !~ '^[A-Z][A-Z0-9_]{2,63}$'), 0, 'provider config stores secret names only');
+reset role;
+
 \echo 'All database tests passed.'

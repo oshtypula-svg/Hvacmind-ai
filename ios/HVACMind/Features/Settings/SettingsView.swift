@@ -33,9 +33,17 @@ struct SettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    AccountView()
+                } label: {
+                    LabeledContent("Account", value: deps.account.isSignedIn ? "Signed in" : (deps.account.isConfigured ? "Not signed in" : "Offline prototype"))
+                }
+            }
+
+            Section {
                 LabeledContent("AI provider", value: deps.chatProvider.displayName)
             } header: {
-                Text("Development")
+                Text("AI")
             } footer: {
                 Text(deps.chatProvider.isMock
                      ? "This prototype uses a local mock provider. Replies are placeholder text, not HVAC guidance, and nothing leaves your device."
@@ -47,7 +55,9 @@ struct SettingsView: View {
             } header: {
                 Text("Data")
             } footer: {
-                Text("Conversations and attachments are stored only on this device and excluded from iCloud backup.")
+                Text(deps.account.isSignedIn
+                     ? "Conversations are stored on this device and in your HVACMind account. Deleting here also deletes them from your account. Attachments stay on this device and are excluded from iCloud backup."
+                     : "Conversations and attachments are stored only on this device and excluded from iCloud backup.")
             }
 
             Section("About") {
@@ -60,7 +70,7 @@ struct SettingsView: View {
         .confirmationDialog("Delete all conversations?", isPresented: $confirmDeleteAll, titleVisibility: .visible) {
             Button("Delete all", role: .destructive) {
                 do {
-                    try ConversationStore(context: context, attachments: deps.attachmentStore).deleteAll()
+                    try ConversationStore(context: context, attachments: deps.attachmentStore, sync: deps.sync).deleteAll()
                 } catch {
                     deleteError = error.localizedDescription
                 }

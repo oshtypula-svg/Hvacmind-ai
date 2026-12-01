@@ -1,19 +1,26 @@
 {
   "name": "@hvacmind/backend",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "HVACMind AI backend: API contracts, AI provider abstraction, Supabase migrations. Cloudflare Worker added in Phase 2.",
+  "description": "HVACMind AI backend: Cloudflare Worker API, AI provider abstraction, Supabase migrations.",
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "test:db": "supabase/tests/run.sh"
+    "test:db": "supabase/tests/run.sh",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "build:check": "wrangler deploy --dry-run --outdir .wrangler/dry-run"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "wrangler": "^4.169.1"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.15.0"
   }
 }

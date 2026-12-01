@@ -45,7 +45,7 @@ struct SidebarView: View {
     @State private var renameText = ""
     @State private var pendingDelete: ConversationRecord?
 
-    private var store: ConversationStore { ConversationStore(context: context, attachments: deps.attachmentStore) }
+    private var store: ConversationStore { ConversationStore(context: context, attachments: deps.attachmentStore, sync: deps.sync) }
 
     private var visible: [ConversationRecord] {
         store.search(query, in: conversations.filter { !$0.messages.isEmpty })

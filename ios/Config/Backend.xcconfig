@@ -1,0 +1,13 @@
+// HVACMind backend settings for the iOS app. All three values are PUBLIC by design:
+// - the API host is the Cloudflare Worker's address,
+// - the Supabase project ref is part of a public URL,
+// - the publishable key only works together with row-level security.
+// NEVER put a secret here (no sb_secret_ key, no service_role key, no AI vendor key).
+// The app refuses to start the backend connection if it sees an sb_secret_ key.
+//
+// Leave these empty to build the offline prototype with the labelled mock provider.
+// Note: xcconfig treats "//" as a comment, so write hosts WITHOUT "https://".
+
+HVACMIND_API_HOST =
+HVACMIND_SUPABASE_REF =
+HVACMIND_SUPABASE_PUBLISHABLE_KEY =

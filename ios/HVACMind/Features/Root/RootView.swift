@@ -14,7 +14,7 @@ struct RootView: View {
     @State private var isSidebarOpen = false
     @State private var route: SidebarRoute?
 
-    private var store: ConversationStore { ConversationStore(context: context, attachments: deps.attachmentStore) }
+    private var store: ConversationStore { ConversationStore(context: context, attachments: deps.attachmentStore, sync: deps.sync) }
 
     var body: some View {
         GeometryReader { geo in
@@ -70,6 +70,10 @@ struct RootView: View {
             }
         }
         .onAppear { if chat == nil { newChat() } }
+        .task(id: deps.account.userID) {
+            // Download conversations from other devices after sign-in and on launch.
+            if deps.account.isSignedIn, let sync = deps.sync { await sync.pullMissing(into: context) }
+        }
     }
 
     private func makeModel(for convo: ConversationRecord?) -> ChatViewModel {
@@ -128,8 +132,7 @@ private struct RouteView: View {
             PlannedFeatureView(route: route, phase: "Phase 5",
                                detail: "Deterministic, unit-tested HVAC calculators: superheat, subcooling, Ohm's law, airflow, duct sizing and more.")
         case .account:
-            PlannedFeatureView(route: route, phase: "Phase 2",
-                               detail: "Sign in to sync conversations securely across devices. Until then, everything stays on this device.")
+            AccountView()
         case .subscription:
             PlannedFeatureView(route: route, phase: "Phase 6",
                                detail: "Free and Pro plans through the App Store. Pricing and limits are not final.")
