@@ -38,8 +38,12 @@ export function userClaims(sub: string, overrides: Row = {}): Row {
 export class FakeSupabase {
   tables: Record<string, Row[]> = {
     profiles: [], subscriptions: [], plan_limits: [], ai_provider_configurations: [], conversations: [],
-    messages: [], usage_events: [], response_feedback: [], citations: [],
+    messages: [], usage_events: [], response_feedback: [], citations: [], message_attachments: [],
+    user_preferences: [], user_equipment: [], manufacturers: [], equipment_models: [],
+    diagnostic_sessions: [], diagnostic_steps: [], diagnostic_measurements: [], repair_cases: [], repair_case_reviews: [],
   };
+  /** Supabase Storage objects by "<bucket>/<path>". */
+  objects = new Map<string, Uint8Array>();
   /** Licensed, granted chunks visible to `retrieve_document_chunks` (synthetic TEST data only). */
   library: Row[] = [];
   retrievalCalls: Row[] = [];
@@ -62,7 +66,10 @@ export class FakeSupabase {
     ];
   }
 
-  addUser(id: string): void { this.tables.profiles!.push({ id, display_name: "TEST User", app_role: "user" }); }
+  addUser(id: string, appRole = "user"): void {
+    this.tables.profiles!.push({ id, display_name: "TEST User", app_role: appRole });
+    this.tables.user_preferences!.push({ user_id: id, unit_system: "imperial", default_mode: "ask", appearance: "system", conversation_retention_days: null, consent_model_training: false, consent_share_repairs: false });
+  }
 
   now(): string { this.clock += 1000; return new Date(this.clock).toISOString(); }
 
@@ -70,11 +77,32 @@ export class FakeSupabase {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     const method = (init.method ?? "GET").toUpperCase();
     if (url.pathname === "/auth/v1/.well-known/jwks.json") return Response.json({ keys: [this.keys.jwk] });
+    // Signed upload URL: no API key, the token in the URL authorizes one PUT.
+    if (url.pathname.startsWith("/storage/v1/object/upload/sign/") && method === "PUT") {
+      if (url.searchParams.get("token") !== "TEST-UPLOAD-TOKEN") return Response.json({ message: "bad token" }, { status: 403 });
+      this.objects.set(url.pathname.replace("/storage/v1/object/upload/sign/", ""), new Uint8Array(await new Response(init.body as BodyInit).arrayBuffer()));
+      return Response.json({ Key: "ok" });
+    }
     const headers = new Headers(init.headers);
     const admin = headers.get("apikey") === SECRET;
     if (!admin && headers.get("apikey") !== PUBLISHABLE) return Response.json({ message: "bad key" }, { status: 401 });
     if (admin && headers.has("authorization")) return Response.json({ message: "new secret keys are not bearer tokens" }, { status: 401 });
     const sub = admin ? null : subFromBearer(headers.get("authorization"));
+    if (url.pathname.startsWith("/storage/v1/")) {
+      if (!admin) return Response.json({ message: "storage is backend-only in these tests" }, { status: 403 });
+      const rest = url.pathname.replace("/storage/v1/object/", "");
+      if (rest.startsWith("upload/sign/") && method === "POST") return Response.json({ url: `/object/${rest}?token=TEST-UPLOAD-TOKEN` });
+      if (method === "GET") {
+        const o = this.objects.get(rest);
+        return o ? new Response(new Uint8Array(o), { headers: { "content-length": String(o.byteLength) } }) : Response.json({ message: "not found" }, { status: 400 });
+      }
+      if (method === "DELETE") {
+        const { prefixes } = JSON.parse(String(init.body)) as { prefixes: string[] };
+        for (const p of prefixes) this.objects.delete(`${rest}/${p}`);
+        return Response.json([]);
+      }
+      return Response.json({ message: "unsupported" }, { status: 405 });
+    }
     const path = url.pathname.replace("/rest/v1/", "");
     this.calls.push({ method, path, admin });
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
@@ -92,6 +120,14 @@ export class FakeSupabase {
       }]);
     }
 
+    if (path === "rpc/purge_expired_conversations") return admin ? Response.json(0) : Response.json({ code: "42501" }, { status: 403 });
+    if (path === "rpc/purge_orphan_attachments") {
+      if (!admin) return Response.json({ code: "42501" }, { status: 403 });
+      const cutoff = new Date(this.clock - 24 * 3600_000).toISOString();
+      const stale = this.tables.message_attachments!.filter((a) => a.message_id === null && String(a.created_at) < cutoff);
+      this.tables.message_attachments = this.tables.message_attachments!.filter((a) => !stale.includes(a));
+      return Response.json(stale.map((a) => ({ storage_path: a.storage_path })));
+    }
     if (path === "rpc/retrieve_document_chunks") {
       if (!admin) return Response.json({ code: "42501" }, { status: 403 });
       if (this.failRetrieval) return Response.json({ code: "XX000" }, { status: 500 });
@@ -109,7 +145,10 @@ export class FakeSupabase {
 
     const table = this.tables[path];
     if (!table) return Response.json({ message: "unknown table" }, { status: 404 });
-    const visible = (r: Row) => admin || (path === "profiles" ? r.id === sub : r.user_id === sub);
+    const reviewer = !admin && this.tables.profiles!.some((p) => p.id === sub && (p.app_role === "reviewer" || p.app_role === "admin"));
+    const ownerCol = path === "profiles" ? "id" : path === "repair_cases" ? "submitted_by" : path === "repair_case_reviews" ? "reviewer_id" : "user_id";
+    const visible = (r: Row) => admin || PUBLIC_READ.has(path)
+      || (path === "repair_cases" && reviewer) || (path === "repair_case_reviews" && reviewer) || r[ownerCol] === sub;
     const filters = parseFilters(url.searchParams);
     const match = (r: Row) => visible(r) && filters.every((f) => f(r));
 
@@ -118,7 +157,8 @@ export class FakeSupabase {
       const order = url.searchParams.get("order");
       if (order) {
         const [col, dir] = order.split(",")[0]!.split(".");
-        rows = [...rows].sort((a, b) => (String(a[col!]) < String(b[col!]) ? -1 : String(a[col!]) > String(b[col!]) ? 1 : 0) * (dir === "desc" ? -1 : 1));
+        const cmp = (x: unknown, y: unknown) => (typeof x === "number" && typeof y === "number" ? x - y : String(x) < String(y) ? -1 : String(x) > String(y) ? 1 : 0);
+        rows = [...rows].sort((a, b) => cmp(a[col!], b[col!]) * (dir === "desc" ? -1 : 1));
       }
       const limit = url.searchParams.get("limit");
       if (limit) rows = rows.slice(0, Number(limit));
@@ -128,7 +168,7 @@ export class FakeSupabase {
       const items: Row[] = Array.isArray(body) ? body : [body];
       const out: Row[] = [];
       for (const item of items) {
-        if (!admin && path !== "profiles" && item.user_id !== sub) return Response.json({ code: "42501" }, { status: 403 });
+        if (!admin && path !== "profiles" && item[ownerCol] !== sub) return Response.json({ code: "42501" }, { status: 403 });
         const conflictCols = (url.searchParams.get("on_conflict") ?? "id").split(",");
         const existing = table.find((r) => conflictCols.every((c) => item[c] !== undefined && r[c] === item[c]));
         if (existing) {
@@ -169,9 +209,15 @@ function cfgRow(provider: string, model: string, purpose: string, priority: numb
   };
 }
 
+const PUBLIC_READ = new Set(["manufacturers", "equipment_models", "plan_limits"]);
+
 function defaults(table: string, ts: string): Row {
+  if (table === "message_attachments") return { status: "pending", message_id: null, width: null, height: null, page_count: null };
+  if (table === "user_equipment") return { nickname: null, manufacturer_name: null, model_number: null, serial_number: null, equipment_type: null, location_label: null, nameplate: {}, source: "manual", confirmed_at: null, notes: null };
+  if (table === "diagnostic_sessions") return { user_equipment_id: null, equipment_type: null, manufacturer_name: null, model_number: null, serial_number: null, reported_symptoms: [], fault_codes: [], operating_conditions: {}, state: {}, status: "open", final_repair: null, repair_outcome: null, resolved_at: null };
   if (table === "conversations") return { title: "New conversation", mode: "ask", is_saved: false, user_equipment_id: null, diagnostic_session_id: null, last_message_at: ts };
   if (table === "messages") return { status: "complete", mode: null, replaces_message_id: null };
+  if (table === "diagnostic_measurements") return { measured_at: ts, step_id: null, measurement_point: null, notes: null };
   return {};
 }
 

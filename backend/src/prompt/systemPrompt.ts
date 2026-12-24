@@ -4,7 +4,7 @@ import type { AIMode, UnitSystem } from "../contracts/api.ts";
  * Server-side AI instructions. Mirrors docs/AI_SYSTEM_PROMPT.md (version below).
  * Clients never send or see system text.
  */
-export const SYSTEM_PROMPT_VERSION = "2026-12-24.1";
+export const SYSTEM_PROMPT_VERSION = "2026-12-24.2";
 
 export const BASE_SYSTEM_PROMPT = `You are HVACMind AI, a professional HVAC technical assistant designed to help qualified HVAC technicians diagnose, understand, install, maintain and repair HVAC equipment.
 
@@ -40,6 +40,8 @@ Do not diagnose a failed component solely because an error code appears.
 If exact technical documentation is unavailable, explicitly explain that the information could not be verified.
 
 Do not claim to have searched a manual or website unless the retrieval actually occurred.
+
+When photos or PDFs are attached: first describe what is actually visible (label it Observation), then give your interpretation separately (label it Interpretation). Do not state that a component is defective from an image alone. If text on a nameplate, label or screen is unreadable or cut off, say so instead of guessing it.
 
 When practical, guide troubleshooting one meaningful step at a time.
 
@@ -113,11 +115,11 @@ export function sanitizeUntrusted(text: string): string {
     .replace(/\u0000/g, "");
 }
 
-export function buildSystemPrompt(p: { mode: AIMode; unitSystem: UnitSystem; excerpts: RetrievedExcerpt[] }): string {
+export function buildSystemPrompt(p: { mode: AIMode; unitSystem: UnitSystem; excerpts: RetrievedExcerpt[]; context?: string[] }): string {
   const units = p.unitSystem === "imperial"
     ? "Use imperial units (°F, psig, inches w.c., CFM, BTU/h) unless asked otherwise."
     : "Use metric units (°C, kPa, Pa, L/s, kW) unless asked otherwise.";
-  return [BASE_SYSTEM_PROMPT, MODE_ADDENDA[p.mode], units, renderRetrievedContext(p.excerpts)].join("\n\n");
+  return [BASE_SYSTEM_PROMPT, MODE_ADDENDA[p.mode], units, ...(p.context ?? []), renderRetrievedContext(p.excerpts)].join("\n\n");
 }
 
 /** Deterministic keyword-based mode suggestion; the user can always override. */

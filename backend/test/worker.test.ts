@@ -1,6 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { handle } from "../src/worker/index.ts";
+import { handle, housekeeping } from "../src/worker/index.ts";
 import { clearJwksCache } from "../src/worker/auth.ts";
 import { clearConfigCache } from "../src/worker/config.ts";
 import { buildTurns, titleFrom, MAX_HISTORY_CHARS } from "../src/worker/chat.ts";
@@ -378,6 +378,171 @@ test("a retrieval failure does not block the answer", async () => {
   const evs = await sse(await call("POST", "/v1/chat/stream", { body: chatBody({ mode: "diagnostic" }), providers: { mock: scripted("Check the flame sensor.", seen) } }));
   assert.deepEqual(evs.at(-1), { type: "done", finish_reason: "stop" });
   assert.match(seen[0]!.system!, /No manufacturer documentation was retrieved/);
+});
+
+// --- Phase 4: attachments, equipment, diagnostics, review ---------------------------
+
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8]); // synthetic bytes, JPEG magic only
+async function hex(b: Uint8Array) { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(b)))].map((x) => x.toString(16).padStart(2, "0")).join(""); }
+
+async function uploadAttachment(bytes = JPEG, opts: { lie?: boolean } = {}): Promise<{ id: string; status: number }> {
+  const created = await call("POST", "/v1/attachments", { body: { kind: "image", mime_type: "image/jpeg", byte_size: bytes.byteLength, sha256: opts.lie ? "0".repeat(64) : await hex(bytes) } });
+  assert.equal(created.status, 201);
+  const { attachment_id, upload_url } = await created.json() as { attachment_id: string; upload_url: string };
+  assert.match(upload_url, new RegExp(`/storage/v1/object/upload/sign/attachments/${ALICE}/${attachment_id}\\.jpg\\?token=`));
+  await db.fetch(upload_url, { method: "PUT", body: bytes, headers: { "content-type": "image/jpeg" } });
+  const done = await call("POST", `/v1/attachments/${attachment_id}/complete`);
+  return { id: attachment_id, status: done.status };
+}
+
+function capture(seen: { req?: Parameters<AIProvider["stream"]>[1]; model?: string }[]): AIProvider {
+  return {
+    id: "anthropic", isMock: false, supportsImages: () => true, supportsDocuments: () => true,
+    async *stream(model, req) {
+      seen.push({ req, model });
+      yield { type: "delta", text: "Observation: TEST." };
+      yield { type: "usage", inputTokens: 10, outputTokens: 3 };
+      yield { type: "finish", reason: "stop" };
+    },
+  };
+}
+const REAL = { ANTHROPIC_API_KEY: "sk-test-not-real", ALLOW_MOCK_PROVIDER: "false" };
+
+test("attachments: declared type/size checked, upload verified by magic bytes and hash", async () => {
+  assert.equal((await call("POST", "/v1/attachments", { body: { kind: "image", mime_type: "image/heic", byte_size: 10, sha256: "0".repeat(64) } })).status, 400);
+  assert.equal((await call("POST", "/v1/attachments", { body: { kind: "image", mime_type: "image/jpeg", byte_size: 50 * 1024 * 1024, sha256: "0".repeat(64) } })).status, 413);
+  const good = await uploadAttachment();
+  assert.equal(good.status, 200);
+  assert.equal(db.tables.message_attachments!.find((a) => a.id === good.id)!.status, "ready");
+  const bad = await uploadAttachment(JPEG, { lie: true });
+  assert.equal(bad.status, 400);
+  assert.equal(db.tables.message_attachments!.some((a) => a.id === bad.id), false, "rejected upload is deleted");
+  const notJpeg = await uploadAttachment(new TextEncoder().encode("hello, not an image"));
+  assert.equal(notJpeg.status, 400);
+  assert.equal((await call("POST", `/v1/attachments/${good.id}/complete`, { user: BOB })).status, 404, "other users can't touch it");
+});
+
+test("chat with a photo: image goes first in the user turn, complex model, linked, counted", async () => {
+  const { id } = await uploadAttachment();
+  const seen: { req?: Parameters<AIProvider["stream"]>[1]; model?: string }[] = [];
+  const body = chatBody({ content: "What is this part?", mode: "ask", attachment_ids: [id] });
+  const evs = await sse(await call("POST", "/v1/chat/stream", { body, env: REAL, providers: { anthropic: capture(seen) } }));
+  assert.deepEqual(evs.at(-1), { type: "done", finish_reason: "stop" });
+  assert.equal(seen[0]!.model, "claude-sonnet-5-5");
+  const last = seen[0]!.req!.turns.at(-1)!;
+  assert.equal(last.content[0]!.type, "image");
+  assert.equal(last.content.at(-1)!.type, "text");
+  assert.match(seen[0]!.req!.system, /label it Observation/);
+  assert.equal(db.tables.message_attachments!.find((a) => a.id === id)!.message_id, body.client_message_id);
+  assert.equal(db.tables.usage_events!.filter((u) => u.event_type === "image_analysis")[0]!.image_count, 1);
+  // The same attachment can't be reused on another message.
+  const again = await call("POST", "/v1/chat/stream", { body: chatBody({ content: "and this?", attachment_ids: [id] }), env: REAL, providers: { anthropic: capture([]) } });
+  assert.equal(again.status, 400);
+});
+
+test("photo analysis quota: over the daily limit is 402 before any provider call", async () => {
+  const ids: string[] = [];
+  for (let i = 0; i < 4; i++) ids.push((await uploadAttachment(new Uint8Array([0xff, 0xd8, 0xff, i]))).id);
+  const seen: unknown[] = [];
+  const res = await call("POST", "/v1/chat/stream", { body: chatBody({ attachment_ids: ids }), env: REAL, providers: { anthropic: capture(seen as never) } });
+  assert.equal(res.status, 402);
+  assert.equal(seen.length, 0);
+});
+
+test("equipment: CRUD with sanitized nameplate, isolation, and scan review", async () => {
+  db.tables.manufacturers!.push({ id: "e0000000-0000-4000-8000-000000000001", name: "TEST Manufacturer", aliases: ["TESTCO"] });
+  const created = await call("POST", "/v1/equipment", { body: {
+    nickname: "TEST rooftop", equipment_type: "heat_pump", model_number: "TST-HP024A", serial_number: "TEST123",
+    nameplate: { voltage: { value: " 208-230 ", unit: "V", confidence: 0.9, source: "scan" }, bogus: { value: "x" } }, confirmed: true,
+  } });
+  assert.equal(created.status, 201);
+  const eq = await created.json() as { id: string; nameplate: Record<string, { value: string }>; confirmed_at: string | null };
+  assert.deepEqual(Object.keys(eq.nameplate), ["voltage"]);
+  assert.equal(eq.nameplate.voltage!.value, "208-230");
+  assert.ok(eq.confirmed_at);
+  assert.equal((await call("GET", `/v1/equipment/${eq.id}`, { user: BOB })).status, 404);
+  assert.equal((await call("POST", "/v1/equipment", { body: { equipment_type: "spaceship" } })).status, 400);
+  const patched = await (await call("PATCH", `/v1/equipment/${eq.id}`, { body: { location_label: "TEST roof 2" } })).json() as { location_label: string };
+  assert.equal(patched.location_label, "TEST roof 2");
+
+  const review = await (await call("POST", "/v1/equipment/scan-results", { body: {
+    raw_text_lines: ["TESTCO", "MODEL TST-HP024A"],
+    fields: { manufacturer: { value: "testco", confidence: 0.9, source: "scan" }, model_number: { value: "tst-hp024a", confidence: 0.95, source: "scan" },
+      serial_number: { value: "test999", confidence: 0.4, source: "scan" } },
+  } })).json() as { fields: Record<string, { value: string }>; matched_manufacturer_id: string | null; warnings: string[] };
+  assert.equal(review.matched_manufacturer_id, "e0000000-0000-4000-8000-000000000001");
+  assert.equal(review.fields.manufacturer!.value, "TEST Manufacturer");
+  assert.equal(review.fields.model_number!.value, "TST-HP024A");
+  assert.ok(review.warnings.some((w) => /Serial number date decoding is not available/.test(w)));
+  assert.ok(review.warnings.some((w) => /serial number/.test(w) && /unsure/.test(w)));
+  assert.equal((await call("DELETE", `/v1/equipment/${eq.id}`)).status, 204);
+});
+
+test("diagnostics: session from equipment, steps, measurements with units, derived state, chat context", async () => {
+  const eq = await (await call("POST", "/v1/equipment", { body: { equipment_type: "gas_furnace", manufacturer_name: "TEST Manufacturer", model_number: "TST-GF080", serial_number: "SECRETSERIAL1" } })).json() as { id: string };
+  const s = await (await call("POST", "/v1/diagnostics", { body: { user_equipment_id: eq.id, reported_symptoms: ["TEST no heat"], fault_codes: ["3 flashes"] } })).json() as { id: string; model_number: string };
+  assert.equal(s.model_number, "TST-GF080");
+  assert.equal((await call("POST", `/v1/diagnostics/${s.id}/measurements`, { body: { measurement_type: "voltage_ac", value: 120, unit: "psig" } })).status, 400);
+  assert.equal((await call("POST", `/v1/diagnostics/${s.id}/measurements`, { body: { measurement_type: "resistance", value: -5, unit: "ohm" } })).status, 400);
+  assert.equal((await call("POST", `/v1/diagnostics/${s.id}/measurements`, { body: { measurement_type: "voltage_ac", value: 121.4, unit: "V", measurement_point: "TEST L1-N" } })).status, 201);
+  await call("POST", `/v1/diagnostics/${s.id}/steps`, { body: { kind: "finding", description: "TEST inducer runs", finding_status: "confirmed" } });
+  await call("POST", `/v1/diagnostics/${s.id}/steps`, { body: { kind: "test", description: "TEST check pressure switch", purpose: "TEST confirm draft", finding_status: "required" } });
+  const detail = await (await call("GET", `/v1/diagnostics/${s.id}`)).json() as { state: { confirmed_findings: string[]; required_tests: { test: string }[] }; measurements: unknown[]; steps: { step_index: number }[] };
+  assert.deepEqual(detail.state.confirmed_findings, ["TEST inducer runs"]);
+  assert.deepEqual(detail.state.required_tests.map((t) => t.test), ["TEST check pressure switch"]);
+  assert.deepEqual(detail.steps.map((x) => x.step_index), [0, 1]);
+  assert.equal(detail.measurements.length, 1);
+  assert.equal((await call("GET", `/v1/diagnostics/${s.id}`, { user: BOB })).status, 404);
+
+  const seen: { req?: Parameters<AIProvider["stream"]>[1]; model?: string }[] = [];
+  const body = chatBody({ content: "What next?", diagnostic_session_id: s.id });
+  const evs = await sse(await call("POST", "/v1/chat/stream", { body, env: REAL, providers: { anthropic: capture(seen) } }));
+  const meta = evs[0]!;
+  assert.equal(meta.type === "meta" && meta.mode, "diagnostic");
+  const sys = seen[0]!.req!.system;
+  assert.match(sys, /<diagnostic_session>/);
+  assert.match(sys, /voltage_ac: 121.4 V at TEST L1-N/);
+  assert.match(sys, /TEST check pressure switch \(why: TEST confirm draft\)/);
+  assert.doesNotMatch(sys, /SECRETSERIAL1/);
+  assert.equal(db.tables.conversations!.find((c) => c.id === body.conversation_id)!.diagnostic_session_id, s.id);
+});
+
+test("resolve: sharing needs consent, shared case is anonymized and queued for review; resolved is final", async () => {
+  const s = await (await call("POST", "/v1/diagnostics", { body: { reported_symptoms: ["TEST no cool, call TEST at 555-123-4567"], model_number: "TST-AC036" } })).json() as { id: string };
+  const resolve = (share: boolean) => call("POST", `/v1/diagnostics/${s.id}/resolve`, { body: { final_repair: "TEST replaced capacitor, emailed test@example.invalid", repair_outcome: "fixed", share_as_repair_case: share } });
+  assert.equal((await resolve(true)).status, 400);
+  assert.equal(((await (await call("PATCH", "/v1/preferences", { body: { consent_share_repairs: true } })).json()) as { consent_share_repairs: boolean }).consent_share_repairs, true);
+  const done = await (await resolve(true)).json() as { status: string; repair_case_id: string };
+  assert.equal(done.status, "resolved");
+  const rc = db.tables.repair_cases!.find((r) => r.id === done.repair_case_id)!;
+  assert.equal(rc.status, "submitted");
+  assert.match(String(rc.symptoms), /\[phone removed\]/);
+  assert.match(String(rc.final_repair), /\[email removed\]/);
+  assert.equal(rc.serial_number, undefined);
+  assert.equal((await resolve(false)).status, 409);
+  assert.equal((await call("POST", `/v1/diagnostics/${s.id}/measurements`, { body: { measurement_type: "voltage_ac", value: 1, unit: "V" } })).status, 409);
+  assert.equal((await call("PATCH", `/v1/diagnostics/${s.id}`, { body: { status: "open" } })).status, 409);
+
+  // Review queue: plain users are refused; reviewers see and decide.
+  assert.equal((await call("GET", "/v1/review/repair-cases")).status, 403);
+  const REVIEWER = "0c000000-0000-4000-8000-00000000000c";
+  db.addUser(REVIEWER, "reviewer");
+  const queue = await (await call("GET", "/v1/review/repair-cases", { user: REVIEWER })).json() as { items: { id: string }[] };
+  assert.equal(queue.items.length, 1);
+  const decided = await (await call("POST", `/v1/review/repair-cases/${queue.items[0]!.id}`, { user: REVIEWER, body: { decision: "approve", notes: "TEST ok" } })).json() as { status: string };
+  assert.equal(decided.status, "approved");
+  assert.equal(db.tables.repair_case_reviews!.length, 1);
+});
+
+test("housekeeping purges stale unlinked uploads and their files", async () => {
+  const { id } = await uploadAttachment();
+  const row = db.tables.message_attachments!.find((a) => a.id === id)!;
+  row.created_at = "2026-11-01T00:00:00.000Z";
+  assert.equal(db.objects.size, 1);
+  const r = await housekeeping(env(), db.fetch);
+  assert.equal(r.attachments, 1);
+  assert.equal(db.objects.size, 0);
+  assert.equal(db.tables.message_attachments!.length, 0);
 });
 
 test("unknown routes are 404 with the standard error body", async () => {

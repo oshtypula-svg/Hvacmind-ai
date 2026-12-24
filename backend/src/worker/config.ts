@@ -34,15 +34,16 @@ export interface PlanLimits {
   monthly_output_tokens: number | null;
   daily_image_analyses: number | null;
   max_output_tokens: number;
+  max_attachment_bytes: number;
 }
 
 export async function loadPlanLimits(admin: Db, plan: Plan, now = Date.now()): Promise<PlanLimits> {
   if (!limitsCache || now - limitsCache.at >= TTL_MS) {
     const rows = await admin.select<PlanLimits & { monthly_output_tokens: number | string | null }>("plan_limits",
-      "select=plan,daily_chat_requests,monthly_output_tokens,daily_image_analyses,max_output_tokens");
+      "select=plan,daily_chat_requests,monthly_output_tokens,daily_image_analyses,max_output_tokens,max_attachment_bytes");
     limitsCache = {
       at: now,
-      value: new Map(rows.map((r) => [r.plan, { ...r, monthly_output_tokens: r.monthly_output_tokens === null ? null : Number(r.monthly_output_tokens) }])),
+      value: new Map(rows.map((r) => [r.plan, { ...r, monthly_output_tokens: r.monthly_output_tokens === null ? null : Number(r.monthly_output_tokens), max_attachment_bytes: Number(r.max_attachment_bytes ?? 10485760) }])),
     };
   }
   const limits = limitsCache.value.get(plan) ?? limitsCache.value.get("free");
@@ -59,7 +60,7 @@ export async function currentSubscription(admin: Db, userId: string, now = new D
   return rows.find((r) => r.expires_at === null || new Date(r.expires_at) > now) ?? null;
 }
 
-export interface UsageSnapshot { daily_chat_requests: number; monthly_output_tokens: number; global_spend_today_usd: number }
+export interface UsageSnapshot { daily_chat_requests: number; monthly_output_tokens: number; global_spend_today_usd: number; daily_image_analyses: number }
 
 export async function usageSnapshot(admin: Db, userId: string): Promise<UsageSnapshot> {
   const rows = await admin.rpc<Record<string, string | number>[]>("usage_snapshot", { p_user_id: userId });
@@ -68,5 +69,6 @@ export async function usageSnapshot(admin: Db, userId: string): Promise<UsageSna
     daily_chat_requests: Number(r.daily_chat_requests ?? 0),
     monthly_output_tokens: Number(r.monthly_output_tokens ?? 0),
     global_spend_today_usd: Number(r.global_spend_today_usd ?? 0),
+    daily_image_analyses: Number(r.daily_image_analyses ?? 0),
   };
 }

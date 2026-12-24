@@ -18,6 +18,8 @@
     "GLOBAL_DAILY_SPEND_CAP_USD": "5"
   },
   // Per-user burst limit: 10 chat requests per 60 seconds (free on Workers).
+  // Daily housekeeping at 07:15 UTC: retention purge and unlinked uploads (free plan includes cron triggers).
+  "triggers": { "crons": ["15 7 * * *"] },
   "ratelimits": [
     { "name": "CHAT_RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }
   ]
