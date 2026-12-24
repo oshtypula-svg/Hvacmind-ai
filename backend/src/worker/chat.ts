@@ -1,5 +1,6 @@
 import { AI_MODES, type AIMode, type ChatStreamEvent, type ErrorCode, type FinishReason, type UnitSystem } from "../contracts/api.ts";
 import { encodeSSE } from "../contracts/sse.ts";
+import { citationsFor, stripInvalidCitations, toExcerpts, UNCITED_RESEARCH_NOTICE } from "../knowledge/retrieval.ts";
 import { buildSystemPrompt, suggestMode } from "../prompt/systemPrompt.ts";
 import { AIDisabledError, NoProviderAvailableError, routeStream, type RouterOptions } from "../providers/router.ts";
 import { ProviderError, type ChatTurn, type ModelPurpose, type ProviderModelConfig, type ProviderStreamEvent } from "../providers/types.ts";
@@ -9,6 +10,7 @@ import { currentSubscription, loadPlanLimits, loadProviderConfigs, usageSnapshot
 import { flag, type Env, type ExecutionContextLike } from "./env.ts";
 import { HttpError, errorBody, isUuid } from "./http.ts";
 import { invalid } from "./conversations.ts";
+import { retrieveForChat } from "./knowledge.ts";
 import { pg, type Db } from "./supabase.ts";
 
 export const MAX_CONTENT_CHARS = 20_000;
@@ -43,6 +45,7 @@ interface ValidChatRequest {
   regenerate: boolean;
   replacesMessageId: string | undefined;
   unitSystem: UnitSystem;
+  research: boolean;
 }
 
 export function validateChatRequest(body: Record<string, unknown>): ValidChatRequest {
@@ -64,7 +67,7 @@ export function validateChatRequest(body: Record<string, unknown>): ValidChatReq
   const unitSystem: UnitSystem = body.unit_system === "metric" ? "metric" : "imperial";
   return {
     conversationId: body.conversation_id, clientMessageId: body.client_message_id, content, mode, regenerate,
-    replacesMessageId: body.replaces_message_id as string | undefined, unitSystem,
+    replacesMessageId: body.replaces_message_id as string | undefined, unitSystem, research: body.research === true,
   };
 }
 
@@ -124,8 +127,10 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
   if (mode === "engineering") throw invalid("mode", "Engineering mode needs the calculators, which are not available yet");
   const route = routeForMode(mode);
 
-  // 3. History → provider turns.
+  // 3. History → provider turns, then authorized-document retrieval when it can help.
   const turns = await loadTurns(admin, user.id, conv.id);
+  const retrieved = await retrieveForChat(admin, { mode, research: r.research, text: userMessage.content, turns, requestId });
+  const { excerpts, used } = toExcerpts(retrieved);
 
   // 4. Start the provider stream and wait for its first event, so "no provider" is a clean HTTP error.
   const controller = new AbortController();
@@ -137,7 +142,7 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
     hasSecret: (name) => typeof (env as unknown as Record<string, unknown>)[name] === "string" && ((env as unknown as Record<string, string>)[name] ?? "").length > 0,
   };
   const gen = routeStream(route.purpose, {
-    system: buildSystemPrompt({ mode, unitSystem: r.unitSystem, excerpts: [] }),
+    system: buildSystemPrompt({ mode, unitSystem: r.unitSystem, excerpts }),
     turns, maxOutputTokens: limits.max_output_tokens, effort: route.effort, signal,
   }, routerOpts);
 
@@ -207,6 +212,15 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
     } finally {
       active.delete(requestId);
     }
+    // Citations only for excerpts that were passed to the model and that the answer used.
+    const { citations, invalid: invalidCitations } = citationsFor(text, used);
+    if (finish !== "error") {
+      for (const c of citations) await send({ type: "citation", citation: c });
+      if (finish === "stop" && mode === "research" && citations.length === 0 && text.trim()) {
+        text += UNCITED_RESEARCH_NOTICE;
+        await send({ type: "delta", text: UNCITED_RESEARCH_NOTICE });
+      }
+    }
     await send({ type: "usage", input_tokens: inputTokens, output_tokens: outputTokens });
     await send({ type: "done", finish_reason: finish });
     try { await writer.close(); } catch { /* client already gone */ }
@@ -214,8 +228,16 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
     // 6. Persist the reply and usage even if the client disconnected (ctx.waitUntil keeps us alive).
     const status = finish === "cancelled" ? "stopped" : finish === "error" ? "error" : "complete";
     await admin.update("messages", `id=eq.${pg(assistantId)}&user_id=eq.${pg(user.id)}`, {
-      content: text, status, input_tokens: inputTokens, output_tokens: outputTokens,
+      content: stripInvalidCitations(text, used.length), status, input_tokens: inputTokens, output_tokens: outputTokens,
     });
+    if (finish !== "error" && citations.length > 0) {
+      await admin.insert("citations", citations.map((c) => ({
+        message_id: assistantId, user_id: user.id, ordinal: c.ordinal, document_chunk_id: c.document_chunk_id,
+        document_version_id: used[c.ordinal - 1]!.document_version_id, manufacturer_name: c.manufacturer,
+        document_title: c.document_title, document_revision: c.document_revision, page_number: c.page_number,
+        section_title: c.section_title, source_url: c.source_url,
+      })), { query: "select=id" });
+    }
     await admin.insert("usage_events", {
       user_id: user.id, request_id: requestId, event_type: "chat", provider: cfg.provider, model: cfg.model,
       input_tokens: inputTokens, output_tokens: outputTokens, estimated_cost_usd: estimateCostUsd(cfg, inputTokens, outputTokens),
@@ -223,7 +245,7 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
     if (conv.title === "New conversation" && userMessage.content) {
       await admin.update("conversations", `id=eq.${pg(conv.id)}&user_id=eq.${pg(user.id)}&title=eq.${pg("New conversation")}`, { title: titleFrom(userMessage.content) });
     }
-    console.log(JSON.stringify({ level: "info", request_id: requestId, event: "chat", provider: cfg.provider, model: cfg.model, finish, error: errorCode, input_tokens: inputTokens, output_tokens: outputTokens }));
+    console.log(JSON.stringify({ level: "info", request_id: requestId, event: "chat", provider: cfg.provider, model: cfg.model, finish, error: errorCode, input_tokens: inputTokens, output_tokens: outputTokens, excerpts: used.length, citations: citations.length, invalid_citations: invalidCitations }));
   })();
   deps.ctx.waitUntil(pump.catch((e) => console.error(JSON.stringify({ level: "error", request_id: requestId, error: e instanceof Error ? e.name : "unknown", where: "persist" }))));
 

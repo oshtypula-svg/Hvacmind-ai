@@ -74,4 +74,20 @@ public struct Citation: Codable, Hashable, Sendable {
         case sectionTitle = "section_title"
         case sourceURL = "source_url"
     }
+
+    /// One-line reference for the Sources list, e.g. `TEST Co · "Service Manual" · Rev C · p. 14 · Defrost`.
+    public var referenceLine: String {
+        var parts: [String] = []
+        if let manufacturer, !manufacturer.isEmpty { parts.append(manufacturer) }
+        parts.append("\u{201C}\(documentTitle)\u{201D}")
+        if let documentRevision, !documentRevision.isEmpty { parts.append(documentRevision) }
+        if let pageNumber { parts.append("p. \(pageNumber)") }
+        if let sectionTitle, !sectionTitle.isEmpty { parts.append(sectionTitle) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Adds or replaces by ordinal and keeps the list ordered, so a repeated event can't duplicate a source.
+    public static func merging(_ citation: Citation, into list: [Citation]) -> [Citation] {
+        (list.filter { $0.ordinal != citation.ordinal } + [citation]).sorted { $0.ordinal < $1.ordinal }
+    }
 }

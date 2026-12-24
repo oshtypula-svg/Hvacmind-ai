@@ -2,7 +2,17 @@
 
 All notable changes to this project. Format based on Keep a Changelog; versions follow the iOS marketing version.
 
-## [0.2.0] - 2026-12-01 (in progress)
+## [0.3.0] - 2026-12-24 (in progress)
+
+### Added
+- **Phase 3 technical knowledge**: PDF validation (size, magic bytes, encryption), per-page text extraction with page numbers (`unpdf`), section-aware chunking with overlap, model-number candidate detection that matches the SQL normalizer, document-type and manufacturer suggestions.
+- Admin library tool `npm run library` (`backend/src/admin/ingest.ts`): `inspect`, `add`, `grant`, `revoke`, `remove`, `list`, `add-manufacturer`. Uploads to the private `documents` bucket, indexes in one transaction, and cleans up the upload if indexing fails. Nothing is retrievable until a permission basis is recorded.
+- Migration `20261224000001_phase3_knowledge.sql`: `retrieve_document_chunks()`, `ingest_document_version()` (duplicate detection, new revisions supersede old ones), `remove_document()`; ingestion and removal are audit-logged. All service-role only.
+- Retrieval in chat: runs for Research and Diagnostic modes, the research toggle, model numbers and documentation questions; excerpts are fenced as untrusted data within a 12K-character budget; the answer's `[n]` markers become `citation` events and saved `citations` rows only when they map to a retrieved excerpt; invalid markers are removed from the saved reply; uncited Research answers get a notice. Documents without a `quote_excerpts` grant are marked "paraphrase only".
+- System prompt `2026-12-24.1`.
+- iOS: "Sources" list under each answer (manufacturer, title, revision, page, section, link), stored with the message and restored by sync.
+
+## [0.2.0] - 2026-12-01
 
 ### Added
 - **Phase 2 backend**: Cloudflare Worker API (`backend/src/worker`) with Supabase JWT verification (JWKS, ES256/RS256), conversations CRUD under row-level security, SSE chat streaming, cancel, feedback, usage summary, structured errors and request ids.

@@ -56,6 +56,7 @@ final class ConversationSync {
                     let record = MessageRecord(id: m.id, role: MessageRole(rawValue: m.role) ?? .user, content: m.content,
                                                status: status == .streaming ? .stopped : status, sequence: index + 1,
                                                isMock: false, mode: m.mode.flatMap(AIMode.init(rawValue:)), now: m.createdAt)
+                    record.citations = (m.citations ?? []).map(\.citation)
                     context.insert(record)
                     record.conversation = convo
                 }

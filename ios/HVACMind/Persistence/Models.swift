@@ -51,6 +51,8 @@ final class MessageRecord {
     var feedback: Int
     var errorMessage: String?
     var replacesMessageID: UUID?
+    /// JSON-encoded `[Citation]` (Phase 3). Optional, so existing stores migrate without a schema step.
+    var citationsData: Data?
     var conversation: ConversationRecord?
     @Relationship(deleteRule: .cascade, inverse: \AttachmentRecord.message)
     var attachments: [AttachmentRecord] = []
@@ -73,6 +75,12 @@ final class MessageRecord {
     var status: MessageStatus {
         get { MessageStatus(rawValue: statusRaw) ?? .complete }
         set { statusRaw = newValue.rawValue }
+    }
+
+    /// Sources the backend attached to this reply. Only documents it actually retrieved.
+    var citations: [Citation] {
+        get { citationsData.flatMap { try? JSONDecoder().decode([Citation].self, from: $0) } ?? [] }
+        set { citationsData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
     }
 }
 

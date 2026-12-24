@@ -109,3 +109,11 @@ Chat stream behaviour:
 - Errors after streaming began arrive as an `error` event followed by `done` with `finish_reason: "error"`.
 - Cancel: closing the connection always stops generation and saves the partial reply as `stopped`.
   The cancel endpoint works when it reaches the same Worker instance and returns `cancelled: false` otherwise.
+
+## Phase 3 implementation notes (v1, 2026-12-24)
+
+- `citation` events are sent after the last `delta` and before `usage`/`done`, one per cited excerpt, ordered by ordinal. They are only sent for `[n]` markers that map to an excerpt the server passed to the model. `document_chunk_id` is included for reference; clients may ignore it.
+- A Research-mode answer with no valid citation ends with one extra `delta` carrying a "not backed by a cited manufacturer document" notice.
+- `GET /v1/conversations/{id}` returns `citations` on assistant messages (saved snapshot: still renders if the document is later removed; `document_chunk_id` becomes null then).
+- `research: true` on `POST /v1/chat/stream` forces retrieval in any mode.
+- The saved assistant `content` has invalid citation markers removed, so it can differ slightly from the streamed text.

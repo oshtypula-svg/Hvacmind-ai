@@ -1,6 +1,6 @@
 # Development status
 
-_Last updated: 2026-12-01 · Version 0.2.0 · Phases 0–1 done, Phase 2 code complete (not deployed)_
+_Last updated: 2026-12-24 · Version 0.3.0 · Phases 0–1 done, Phases 2–3 code complete (not deployed)_
 
 ## Summary
 
@@ -9,7 +9,8 @@ _Last updated: 2026-12-01 · Version 0.2.0 · Phases 0–1 done, Phase 2 code co
 | 0 Architecture and planning | ✅ Complete, awaiting owner review |
 | 1 Native iOS foundation | ✅ Code complete; builds and all tests pass on CI (iOS Simulator, Xcode 16 / iOS 26 runtime). Awaiting owner hands-on check in Xcode. |
 | 2 Backend and AI | 🟡 Code complete and tested; waiting on owner account steps in `docs/SETUP_PHASE2.md` (free Supabase org, Apple, Anthropic key, Worker deploy) |
-| 3–6 | Not started |
+| 3 Technical knowledge | 🟡 Code complete and tested; needs the deployed database plus documents with recorded permission (none are ingested) |
+| 4–6 | Not started |
 
 ## Completed functionality
 
@@ -35,6 +36,13 @@ _Last updated: 2026-12-01 · Version 0.2.0 · Phases 0–1 done, Phase 2 code co
 - iOS: Sign in with Apple → Supabase, Keychain session with refresh, RemoteChatProvider, conversation sync, Account screen. Offline mock when backend settings are empty.
 - CI: Worker bundle dry run and secret scans of the repo and the built app.
 
+**Phase 3 (technical knowledge)**
+- Admin library tool: inspect a PDF offline, add (upload + index in one transaction), grant/revoke permissions with a recorded basis, remove (chunks and files), list, add manufacturer.
+- Pipeline: PDF checks (size, type, encryption), per-page text with page numbers, section-aware chunks (~600 tokens, overlap), model-number candidates, scanned-page warning.
+- Database: `retrieve_document_chunks`, `ingest_document_version` (duplicates rejected, new revision supersedes old), `remove_document`, audit log entries. Nothing is retrievable without `license_status = permitted` and an unexpired `internal_retrieval` grant.
+- Chat: retrieval gate, fenced excerpts with "paraphrase only" for documents without a quoting grant, citation events and rows only for excerpts the model was given, invalid markers stripped from the saved reply, notice on uncited Research answers. Conversations API returns saved citations.
+- iOS: Sources list under answers, persisted locally and restored by sync.
+
 ## Test results (Phase 1 CI run on commit `d26a86e`)
 
 | Suite | Result |
@@ -49,7 +57,11 @@ Screenshots are attached to each CI run as the `ios-screenshots` artifact (Actio
 
 Phase 2 additions: backend 42/42 (Worker, Anthropic adapter, core), database 40/40, `HVACMindCore` 28/28 including 13 new networking/auth tests, app unit + UI tests green on macOS CI (commit `bcee3f9`).
 
+Phase 3 additions: backend 63/63 (21 new: pipeline, citations, fabrication checks, library tool, chat retrieval), database 69/69 (29 new: ingestion, licence gating, expiry, revisions, removal, retrieval ranking evals), `HVACMindCore` 32/32 with 4 new citation tests; app build, unit and UI tests green on macOS CI (PR #3).
+
 ## Pending tasks
+
+- Owner: send the first documents together with the permission for each (who allowed it and how). Claude then ingests them with the library tool; until then retrieval returns nothing and answers say documentation could not be verified.
 
 - Owner: Phase 2 account steps in `docs/SETUP_PHASE2.md`.
 
@@ -69,6 +81,11 @@ Phase 2 additions: backend 42/42 (Worker, Anthropic adapter, core), database 40/
 - Conversations started in the offline prototype keep their old messages on the device; the server only knows messages sent after sign-in.
 - The cancel endpoint only works when it reaches the same Worker instance; closing the connection (what the app does) always works.
 - Sign in with Apple needs a paid Apple Developer Program membership.
+- Retrieval is full-text plus exact model-number match. Vector embeddings are not generated yet (that needs an embedding provider account, which is a cost decision); the search function already fuses vectors when present.
+- Scanned (image-only) PDFs are not searchable yet: no OCR. The library tool warns when a PDF looks scanned.
+- Fault codes are not auto-extracted into `fault_codes`; answers rely on cited document text.
+- `POST /v1/documents/search` (direct document search for Pro) is not implemented; research happens through chat.
+- Citation markers are removed from the saved reply when invalid, but the live stream shows them until the reply is reloaded.
 - Local data is not encrypted beyond iOS Data Protection (adequate for Phase 1; revisit for sensitive customer data).
 
 ## Technical decisions (log)
@@ -82,4 +99,5 @@ Phase 2 additions: backend 42/42 (Worker, Anthropic adapter, core), database 40/
 | 2026-11-30 | Swift 5 language mode with targeted strict concurrency. |
 | 2026-12-01 | Owner chose Anthropic (Haiku 5.5 + Sonnet 5.5), Sign in with Apple, and a separate free Supabase organization (the existing one is Pro, so a new project there would cost money). |
 | 2026-12-01 | Worker reaches Postgres through PostgREST (no driver, no Hyperdrive); user-scoped calls use the caller's JWT so RLS applies, secret key only for backend-only writes. |
+| 2026-12-24 | Phase 3 started before Phase 2 is deployed, on the owner's "finish this app, go with all steps". Ingestion runs as an admin CLI on the owner's machine (no admin HTTP endpoints to secure). Embeddings deferred until an embedding provider is approved. |
 | 2026-12-01 | Plan limits raised for thinking models: max output 4000 (free) / 8000 (paid) tokens, free monthly output 300k tokens. |

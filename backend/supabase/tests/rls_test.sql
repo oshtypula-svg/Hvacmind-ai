@@ -211,4 +211,86 @@ select pg_temp.expect_eq((select (global_spend_today_usd * 100)::bigint from pub
 select pg_temp.expect_eq((select count(*) from public.ai_provider_configurations where secret_name is not null and secret_name !~ '^[A-Z][A-Z0-9_]{2,63}$'), 0, 'provider config stores secret names only');
 reset role;
 
+-- Phase 3: ingestion, retrieval and removal (synthetic TEST documents) -------------
+set role service_role;
+insert into public.manufacturers (id, name, slug) values
+  ('30000000-0000-0000-0000-000000000003', 'TEST Manufacturer Three', 'test-manufacturer-three');
+
+create temp table ing as
+select * from public.ingest_document_version(jsonb_build_object(
+  'document', jsonb_build_object('manufacturer_id', '30000000-0000-0000-0000-000000000003',
+    'title', 'TEST Heat Pump Installation Instructions', 'document_type', 'installation_manual',
+    'applicable_models', jsonb_build_array('tst-hp024')),
+  'version', jsonb_build_object('revision', 'TEST Rev 1', 'storage_path', 'test/hp-r1.pdf',
+    'sha256', repeat('c', 64), 'byte_size', 2000, 'page_count', 3),
+  'chunks', jsonb_build_array(
+    jsonb_build_object('chunk_index', 0, 'page_start', 1, 'page_end', 1, 'section_title', 'CLEARANCES',
+      'content', 'TEST clearance text: keep the outdoor coil clear of obstructions.', 'model_numbers', jsonb_build_array('TST-HP024')),
+    jsonb_build_object('chunk_index', 1, 'page_start', 3, 'page_end', 3, 'section_title', 'DEFROST BOARD',
+      'content', 'TEST defrost board jumper text for synthetic evaluation only.', 'model_numbers', jsonb_build_array()))));
+grant select on ing to public;
+select pg_temp.expect_eq((select chunk_count from ing), 2, 'ingest stores every chunk');
+select pg_temp.expect_eq((select count(*) from public.technical_documents d join ing on d.id = ing.document_id
+  where d.status = 'active' and d.current_version_id = ing.document_version_id), 1, 'ingest activates the new version');
+select pg_temp.expect_eq((select count(*) from public.document_chunks c join ing on c.document_id = ing.document_id
+  where c.model_numbers = array['TSTHP024']), 1, 'ingest normalizes chunk model numbers');
+select pg_temp.expect_eq((select count(*) from public.audit_logs where action = 'document.ingest'), 1, 'ingest is audit-logged');
+select pg_temp.expect_denied($q$select * from public.ingest_document_version(jsonb_build_object(
+  'document_id', (select document_id from ing),
+  'version', jsonb_build_object('storage_path', 'x', 'sha256', repeat('c', 64), 'byte_size', 1),
+  'chunks', jsonb_build_array(jsonb_build_object('chunk_index', 0, 'page_start', 1, 'page_end', 1, 'content', 'x'))))$q$,
+  'ingest rejects a file already in the library');
+select pg_temp.expect_denied($q$select * from public.ingest_document_version(jsonb_build_object(
+  'document_id', (select document_id from ing),
+  'version', jsonb_build_object('storage_path', 'x', 'sha256', repeat('e', 64), 'byte_size', 1),
+  'chunks', jsonb_build_array()))$q$,
+  'ingest rejects a version with no text');
+
+-- Not retrievable until licensed AND granted.
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost or jumper')), 0, 'new document is not retrievable before a permission record');
+update public.technical_documents set license_status = 'permitted' where id = (select document_id from ing);
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost or jumper')), 0, 'permitted license alone is not enough without internal_retrieval');
+insert into public.document_permissions (document_id, permission, granted, basis, expires_at)
+  select document_id, 'internal_retrieval', true, 'TEST fixture', now() - interval '1 day' from ing;
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost or jumper')), 0, 'expired grant is not retrievable');
+update public.document_permissions set expires_at = null where document_id = (select document_id from ing);
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost or jumper')), 1, 'granted document is retrievable');
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost or jumper')
+  where manufacturer = 'TEST Manufacturer Three' and document_revision = 'TEST Rev 1' and page_start = 3 and section_title = 'DEFROST BOARD'), 1,
+  'retrieval returns citation fields (manufacturer, revision, page, section)');
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost or jumper') where not may_quote), 1, 'quoting not allowed without quote_excerpts');
+insert into public.document_permissions (document_id, permission, granted, basis)
+  select document_id, 'quote_excerpts', true, 'TEST fixture' from ing;
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost or jumper') where may_quote), 1, 'quote_excerpts grant allows quoting');
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('zzzz', array['TST-HP024'])), 2, 'model number in the question retrieves the document''s chunks');
+
+-- Retrieval eval (synthetic): each question's top hit is the chunk that answers it.
+select pg_temp.expect_eq((select page_start from public.retrieve_document_chunks('outdoor or coil or clearance') limit 1), 1, 'eval: clearance question ranks the clearance page first');
+select pg_temp.expect_eq((select page_start from public.retrieve_document_chunks('defrost or board or jumper') limit 1), 3, 'eval: defrost question ranks the defrost page first');
+
+-- New revision supersedes the old one; only the current version is retrievable.
+create temp table ing2 as
+select * from public.ingest_document_version(jsonb_build_object(
+  'document_id', (select document_id from ing),
+  'version', jsonb_build_object('revision', 'TEST Rev 2', 'storage_path', 'test/hp-r2.pdf', 'sha256', repeat('d', 64), 'byte_size', 2100),
+  'chunks', jsonb_build_array(jsonb_build_object('chunk_index', 0, 'page_start', 2, 'page_end', 2, 'section_title', 'DEFROST BOARD',
+    'content', 'TEST revised defrost board text.'))));
+select pg_temp.expect_eq((select count(*) from public.document_versions where id = (select document_version_id from ing) and status = 'superseded'), 1, 'old version marked superseded');
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost') where document_revision = 'TEST Rev 1'), 0, 'superseded revision is not retrieved');
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost') where document_revision = 'TEST Rev 2'), 1, 'current revision is retrieved');
+
+-- Removal: chunks gone, nothing retrievable, storage paths returned, audit-logged.
+select pg_temp.expect_eq((select count(*) from public.remove_document((select document_id from ing), null, 'TEST removal')), 2, 'remove returns both stored files');
+select pg_temp.expect_eq((select count(*) from public.document_chunks where document_id = (select document_id from ing)), 0, 'remove deletes chunks');
+select pg_temp.expect_eq((select count(*) from public.retrieve_document_chunks('defrost or clearance')), 0, 'removed document is not retrievable');
+select pg_temp.expect_eq((select count(*) from public.audit_logs where action = 'document.remove'), 1, 'removal is audit-logged');
+reset role;
+
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000b', false);
+set role authenticated;
+select pg_temp.expect_denied($$select * from public.retrieve_document_chunks('pressure switch')$$, 'users cannot call retrieve_document_chunks');
+select pg_temp.expect_denied($$select * from public.ingest_document_version('{}'::jsonb)$$, 'users cannot ingest documents');
+select pg_temp.expect_denied($$select * from public.remove_document('40000000-0000-0000-0000-000000000001')$$, 'users cannot remove documents');
+reset role;
+
 \echo 'All database tests passed.'
