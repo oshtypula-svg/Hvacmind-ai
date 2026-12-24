@@ -1,6 +1,6 @@
 # Development status
 
-_Last updated: 2026-12-24 · Version 0.3.0 · Phases 0–1 done, Phases 2–3 code complete (not deployed)_
+_Last updated: 2026-12-24 · Version 0.4.0 · Phases 0–1 done, Phases 2–4 code complete (not deployed)_
 
 ## Summary
 
@@ -10,7 +10,8 @@ _Last updated: 2026-12-24 · Version 0.3.0 · Phases 0–1 done, Phases 2–3 co
 | 1 Native iOS foundation | ✅ Code complete; builds and all tests pass on CI (iOS Simulator, Xcode 16 / iOS 26 runtime). Awaiting owner hands-on check in Xcode. |
 | 2 Backend and AI | 🟡 Code complete and tested; waiting on owner account steps in `docs/SETUP_PHASE2.md` (free Supabase org, Apple, Anthropic key, Worker deploy) |
 | 3 Technical knowledge | 🟡 Code complete and tested; needs the deployed database plus documents with recorded permission (none are ingested) |
-| 4–6 | Not started |
+| 4 Equipment and diagnostics | 🟡 Code complete; backend and database tests pass; iOS verified by macOS CI on the PR. Needs HVAC professional review of the diagnostic flow before release. |
+| 5–6 | Not started |
 
 ## Completed functionality
 
@@ -59,7 +60,19 @@ Phase 2 additions: backend 42/42 (Worker, Anthropic adapter, core), database 40/
 
 Phase 3 additions: backend 63/63 (21 new: pipeline, citations, fabrication checks, library tool, chat retrieval), database 69/69 (29 new: ingestion, licence gating, expiry, revisions, removal, retrieval ranking evals), `HVACMindCore` 32/32 with 4 new citation tests; app build, unit and UI tests green on macOS CI (PR #3).
 
+**Phase 4 (equipment and diagnostics)**
+- Uploads: signed Storage URLs, server checks of size, file signature and SHA-256 before an upload can be used; HEIC refused (the app sends JPEG); unlinked uploads purged after 24 hours by the daily cron.
+- Chat: images and PDFs go to the model as content blocks with the observation/interpretation rule; image quota enforced; linked equipment and sessions added as fenced context (no serial numbers).
+- Equipment: on-device OCR (Vision), parser with per-field confidence, server review that matches only catalogue data, confirm-before-save editor, library CRUD.
+- Diagnostics: sessions, steps, results, measurements with unit and range validation, derived state from recorded findings only, resolve with outcome, abandon/reopen, consented anonymized repair cases and a reviewer queue.
+- Offline prototype: equipment and sessions saved to a protected local JSON file when no backend is configured; sharing refused offline.
+
+Phase 4 additions: backend 77/77, database 79/79, new `HVACMindCore` field tests (parser, diagnostics rules, coding, local store, upload sequence) and a UI flow test (add equipment → start session); iOS results come from macOS CI on the Phase 4 PR.
+
 ## Pending tasks
+
+- HVAC professional review of diagnostic flows and wording (Phase 4 exit criterion).
+- Repair-case reviewer tools exist only as API endpoints; there is no reviewer screen yet.
 
 - Owner: send the first documents together with the permission for each (who allowed it and how). Claude then ingests them with the library tool; until then retrieval returns nothing and answers say documentation could not be verified.
 
@@ -75,7 +88,9 @@ Phase 3 additions: backend 63/63 (21 new: pipeline, citations, fabrication check
 - Editing a message drops the attachments of the edited message (re-attach to resend).
 - Markdown: inline LaTeX (`$…$`) renders as plain text; display formulas render in a styled monospace/serif block, not typeset math.
 - Phone layout only (`TARGETED_DEVICE_FAMILY = 1`); iPad layout planned.
-- Photos and PDFs are not analyzed by the server yet; with the backend on, the app says so instead of sending them (Phase 4 adds upload + vision).
+- Editing a message that had photos drops them (re-attach to resend); regenerate reuses them.
+- Nameplate reading works best on clear, straight photos; the parser recognizes common label wording only, and every field must be checked by the technician. Serial numbers are never decoded into dates or specs.
+- The offline prototype keeps equipment and sessions on the device only; they are not moved to the account after sign-in.
 - Feedback (thumbs) is stored on the device only; not sent to the server yet.
 - Sync downloads conversations missing on the device and pushes rename/save/delete; it does not merge new messages into a conversation that already exists on both devices.
 - Conversations started in the offline prototype keep their old messages on the device; the server only knows messages sent after sign-in.
@@ -100,4 +115,5 @@ Phase 3 additions: backend 63/63 (21 new: pipeline, citations, fabrication check
 | 2026-12-01 | Owner chose Anthropic (Haiku 5.5 + Sonnet 5.5), Sign in with Apple, and a separate free Supabase organization (the existing one is Pro, so a new project there would cost money). |
 | 2026-12-01 | Worker reaches Postgres through PostgREST (no driver, no Hyperdrive); user-scoped calls use the caller's JWT so RLS applies, secret key only for backend-only writes. |
 | 2026-12-24 | Phase 3 started before Phase 2 is deployed, on the owner's "finish this app, go with all steps". Ingestion runs as an admin CLI on the owner's machine (no admin HTTP endpoints to secure). Embeddings deferred until an embedding provider is approved. |
+| 2026-12-24 | Phase 4: OCR on device, server only normalizes and matches catalogue data. Equipment/sessions use local storage when no backend is configured so the prototype stays usable. Repair sharing needs both the account setting and a per-session choice. |
 | 2026-12-01 | Plan limits raised for thinking models: max output 4000 (free) / 8000 (paid) tokens, free monthly output 300k tokens. |

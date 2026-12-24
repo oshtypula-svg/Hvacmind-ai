@@ -2,6 +2,18 @@
 
 All notable changes to this project. Format based on Keep a Changelog; versions follow the iOS marketing version.
 
+## [0.4.0] - 2026-12-24 (in progress)
+
+### Added
+- **Phase 4 equipment and diagnostics (backend)**: photo/PDF uploads through signed Storage URLs (`POST /v1/attachments`, `/complete` checks size, type bytes and SHA-256, `DELETE`); attachments sent with a chat message are passed to the model as image/PDF blocks and counted against the daily image quota (402 when the plan has none left).
+- Equipment library API (`/v1/equipment`, `POST /v1/equipment/scan-results`): scan review normalizes on-device OCR fields and matches only catalogue manufacturers and verified models; no serial-number decoding is attempted.
+- Diagnostic sessions API (`/v1/diagnostics`, steps, measurements with unit validation, resolve): derived state (confirmed findings, possible causes, unverified assumptions, tests still needed) comes only from recorded steps. Linked sessions and equipment are added to the chat as fenced context without the serial number.
+- Consent-gated repair sharing: anonymized repair cases go to a reviewer queue (`/v1/review/repair-cases`) only when the user has turned sharing on and chooses it for the session. `GET/PATCH /v1/preferences`.
+- Daily housekeeping cron (07:15 UTC): purges expired conversations and unlinked uploads older than 24 hours, with their files.
+- Migration `20261224000002_phase4_equipment_diagnostics.sql`: pending/ready attachment status, `purge_orphan_attachments()`, `usage_snapshot()` counts image analyses.
+- System prompt `2026-12-24.2`: observation vs interpretation for photos and PDFs; session context section.
+- **Phase 4 iOS**: on-device nameplate reading (Apple Vision) with a field parser that flags low-confidence values; confirm-before-save equipment editor; equipment library and detail; diagnostic sessions (new, steps, results, readings with unit picker and range checks, resolve with optional sharing, abandon/reopen); "Discuss in chat" links a new conversation to the session; "Share repair outcomes" setting. Without backend settings, equipment and sessions are stored in a local file (offline prototype). Photos and PDFs are now uploaded and analyzed when signed in.
+
 ## [0.3.0] - 2026-12-24 (in progress)
 
 ### Added

@@ -10,12 +10,32 @@ final class AppDependencies {
     let attachmentStore: AttachmentStore
     let account: AccountModel
     let sync: ConversationSync?
+    /// Equipment library and diagnostic sessions: on the server when the backend is configured
+    /// (requires sign-in), otherwise in a local file for the offline prototype.
+    let equipment: any EquipmentRepository
+    let diagnostics: any DiagnosticsRepository
+    let api: HVACMindAPI?
 
-    init(chatProvider: any ChatStreamingProvider, attachmentStore: AttachmentStore, account: AccountModel, sync: ConversationSync?) {
+    init(chatProvider: any ChatStreamingProvider, attachmentStore: AttachmentStore, account: AccountModel, sync: ConversationSync?,
+         equipment: (any EquipmentRepository)? = nil, diagnostics: (any DiagnosticsRepository)? = nil, api: HVACMindAPI? = nil) {
         self.chatProvider = chatProvider
         self.attachmentStore = attachmentStore
         self.account = account
         self.sync = sync
+        let local = LocalFieldStore(fileURL: AppDependencies.localFieldURL())
+        self.equipment = equipment ?? LocalEquipmentRepository(store: local)
+        self.diagnostics = diagnostics ?? LocalDiagnosticsRepository(store: local)
+        self.api = api
+    }
+
+    /// Field data needs an account when the backend is on; the offline prototype keeps it on the device.
+    var fieldDataNeedsSignIn: Bool { !equipment.isLocal && !account.isSignedIn }
+
+    private static func localFieldURL() -> URL {
+        if ProcessInfo.processInfo.arguments.contains("-uiTesting") {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("field-uitest-\(UUID().uuidString).json")
+        }
+        return LocalFieldStore.defaultURL()
     }
 
     /// Uses the HVACMind backend when Config/Backend.xcconfig is filled in; otherwise (and in UI tests)
@@ -37,7 +57,8 @@ final class AppDependencies {
         let api = HVACMindAPI(baseURL: config.apiBaseURL, http: http, accessToken: token)
         return AppDependencies(chatProvider: RemoteChatProvider(baseURL: config.apiBaseURL, http: http, accessToken: token),
                                attachmentStore: AttachmentStore(), account: account,
-                               sync: ConversationSync(api: api, account: account))
+                               sync: ConversationSync(api: api, account: account),
+                               equipment: RemoteEquipmentRepository(api: api), diagnostics: RemoteDiagnosticsRepository(api: api), api: api)
     }
 }
 

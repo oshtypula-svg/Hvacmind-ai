@@ -48,9 +48,14 @@ public struct ChatRequest: Sendable {
     /// Id of the newest user message; the backend uses it as the idempotency key.
     public var userMessageID: UUID?
     public var intent: ChatIntent
+    /// Diagnostic session and equipment linked to this conversation (Phase 4); the server adds their context.
+    public var diagnosticSessionID: UUID?
+    public var equipmentID: UUID?
 
     public init(conversationID: UUID, turns: [ChatTurn], mode: AIMode, research: Bool, unitSystem: UnitSystem,
-                userMessageID: UUID? = nil, intent: ChatIntent = .send) {
+                userMessageID: UUID? = nil, intent: ChatIntent = .send, diagnosticSessionID: UUID? = nil, equipmentID: UUID? = nil) {
+        self.diagnosticSessionID = diagnosticSessionID
+        self.equipmentID = equipmentID
         self.conversationID = conversationID
         self.turns = turns
         self.mode = mode

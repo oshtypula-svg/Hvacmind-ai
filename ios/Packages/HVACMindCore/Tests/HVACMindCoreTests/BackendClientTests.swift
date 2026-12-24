@@ -64,13 +64,16 @@ final class BackendClientTests: XCTestCase {
         XCTAssertTrue(json.contains("\"replaces_message_id\""))
     }
 
-    func testAttachmentsAreRefusedHonestlyUntilServerSupportsThem() {
-        let a = AttachmentDescriptor(id: UUID(), kind: .image, mimeType: "image/jpeg", byteSize: 10, fileURL: nil)
-        let req = ChatRequest(conversationID: UUID(), turns: [ChatTurn(role: .user, text: "what is this", attachments: [a])],
-                              mode: .ask, research: false, unitSystem: .imperial)
-        XCTAssertThrowsError(try RemoteChatProvider.body(for: req)) { error in
-            XCTAssertEqual((error as? ChatProviderError)?.code, "attachments_unsupported")
-        }
+    func testBodyCarriesLinkedSessionAndEquipment() throws {
+        let session = UUID(), equipment = UUID()
+        let req = ChatRequest(conversationID: UUID(), turns: [ChatTurn(role: .user, text: "next step?")], mode: .diagnostic, research: false,
+                              unitSystem: .imperial, userMessageID: UUID(), diagnosticSessionID: session, equipmentID: equipment)
+        let body = try RemoteChatProvider.body(for: req)
+        XCTAssertEqual(body.diagnosticSessionId, session)
+        XCTAssertEqual(body.userEquipmentId, equipment)
+        let json = String(decoding: try JSONEncoder().encode(body), as: UTF8.self)
+        XCTAssertTrue(json.contains("\"diagnostic_session_id\""))
+        XCTAssertTrue(json.contains("\"user_equipment_id\""))
     }
 
     private func request() -> ChatRequest {

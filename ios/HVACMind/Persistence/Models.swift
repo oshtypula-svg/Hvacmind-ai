@@ -13,6 +13,9 @@ final class ConversationRecord {
     var isSaved: Bool
     var createdAt: Date
     var updatedAt: Date
+    /// Diagnostic session / equipment linked to this conversation (Phase 4). Optional, so stores migrate automatically.
+    var diagnosticSessionID: UUID?
+    var equipmentID: UUID?
     @Relationship(deleteRule: .cascade, inverse: \MessageRecord.conversation)
     var messages: [MessageRecord] = []
 
