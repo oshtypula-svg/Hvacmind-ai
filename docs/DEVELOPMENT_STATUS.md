@@ -57,7 +57,7 @@ Screenshots are attached to each CI run as the `ios-screenshots` artifact (Actio
 
 Phase 2 additions: backend 42/42 (Worker, Anthropic adapter, core), database 40/40, `HVACMindCore` 28/28 including 13 new networking/auth tests, app unit + UI tests green on macOS CI (commit `bcee3f9`).
 
-Phase 3 additions: backend 63/63 (21 new: pipeline, citations, fabrication checks, library tool, chat retrieval), database 69/69 (29 new: ingestion, licence gating, expiry, revisions, removal, retrieval ranking evals), `HVACMindCore` adds 4 citation tests (CI result pending).
+Phase 3 additions: backend 63/63 (21 new: pipeline, citations, fabrication checks, library tool, chat retrieval), database 69/69 (29 new: ingestion, licence gating, expiry, revisions, removal, retrieval ranking evals), `HVACMindCore` 32/32 with 4 new citation tests; app build, unit and UI tests green on macOS CI (PR #3).
 
 ## Pending tasks
 
