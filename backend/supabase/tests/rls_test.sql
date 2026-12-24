@@ -293,4 +293,57 @@ select pg_temp.expect_denied($$select * from public.ingest_document_version('{}'
 select pg_temp.expect_denied($$select * from public.remove_document('40000000-0000-0000-0000-000000000001')$$, 'users cannot remove documents');
 reset role;
 
+-- Phase 4: attachments before messages, image quota, orphan purge -----------------
+set role service_role;
+insert into public.message_attachments (id, user_id, kind, storage_path, mime_type, byte_size)
+  values ('60000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-00000000000b', 'image', '00000000-0000-0000-0000-00000000000b/60000000-0000-0000-0000-00000000000b.jpg', 'image/jpeg', 1000);
+select pg_temp.expect_eq((select count(*) from public.message_attachments where status = 'pending' and message_id is null), 1, 'attachment can exist before its message (pending)');
+insert into public.usage_events (user_id, request_id, event_type, image_count)
+  values ('00000000-0000-0000-0000-00000000000b', 'req-img-1', 'image_analysis', 2),
+         ('00000000-0000-0000-0000-00000000000b', 'req-pdf-1', 'pdf_analysis', 1);
+select pg_temp.expect_eq((select daily_image_analyses from public.usage_snapshot('00000000-0000-0000-0000-00000000000b')), 3, 'usage_snapshot counts today''s image and PDF analyses');
+select pg_temp.expect_eq((select count(*) from public.purge_orphan_attachments()), 0, 'fresh unlinked attachment is kept');
+update public.message_attachments set created_at = now() - interval '2 days' where id = '60000000-0000-0000-0000-00000000000b';
+select pg_temp.expect_eq((select count(*) from public.purge_orphan_attachments()), 1, 'stale unlinked attachment is purged and its path returned');
+insert into public.message_attachments (id, user_id, kind, storage_path, mime_type, byte_size)
+  values ('60000000-0000-0000-0000-0000000000bb', '00000000-0000-0000-0000-00000000000b', 'image', '00000000-0000-0000-0000-00000000000b/x.jpg', 'image/jpeg', 1000);
+reset role;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000b', false);
+set role authenticated;
+select pg_temp.expect_eq((select count(*) from public.message_attachments where message_id is null), 1, 'owner sees own unlinked attachment');
+select pg_temp.expect_denied($$select * from public.purge_orphan_attachments()$$, 'users cannot run the attachment purge');
+reset role;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000ad', false);
+set role authenticated;
+select pg_temp.expect_eq((select count(*) from public.message_attachments), 0, 'other users (even admins) cannot see someone''s attachments');
+reset role;
+
+-- Phase 4: diagnostics and repair-case review ---------------------------------------
+insert into public.diagnostic_sessions (id, user_id, reported_symptoms)
+  values ('70000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-00000000000b', '{"TEST no heat"}');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000ad', false);
+set role authenticated;
+select pg_temp.expect_eq((select count(*) from public.diagnostic_sessions), 0, 'admin cannot read users'' diagnostic sessions');
+select pg_temp.expect_denied($$insert into public.diagnostic_measurements (session_id, user_id, measurement_type, value, unit)
+  values ('70000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-0000000000ad', 'voltage_ac', 240, 'V')$$,
+  'cannot add measurements to someone else''s session');
+reset role;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000b', false);
+set role authenticated;
+insert into public.diagnostic_measurements (session_id, user_id, measurement_type, value, unit)
+  values ('70000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-00000000000b', 'voltage_ac', 240, 'V');
+select pg_temp.expect_eq((select count(*) from public.diagnostic_measurements), 1, 'owner adds measurements to own session');
+insert into public.repair_cases (id, diagnostic_session_id, submitted_by, symptoms, final_repair, outcome, consent_given_at)
+  values ('80000000-0000-0000-0000-00000000000b', '70000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-00000000000b', 'TEST no heat', 'TEST replaced part', 'fixed', now());
+update public.repair_cases set status = 'approved' where id = '80000000-0000-0000-0000-00000000000b';  -- RLS: affects no rows
+select pg_temp.expect_eq((select count(*) from public.repair_cases where status = 'submitted'), 1, 'submitter cannot approve own repair case');
+reset role;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000ad', false);
+set role authenticated;
+select pg_temp.expect_eq((select count(*) from public.repair_cases), 1, 'reviewer/admin sees the review queue');
+insert into public.repair_case_reviews (repair_case_id, reviewer_id, decision) values ('80000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-0000000000ad', 'approve');
+update public.repair_cases set status = 'approved' where id = '80000000-0000-0000-0000-00000000000b';
+select pg_temp.expect_eq((select count(*) from public.repair_cases where status = 'approved'), 1, 'reviewer can approve a repair case');
+reset role;
+
 \echo 'All database tests passed.'

@@ -11,6 +11,9 @@ import { flag, type Env, type ExecutionContextLike } from "./env.ts";
 import { HttpError, errorBody, isUuid } from "./http.ts";
 import { invalid } from "./conversations.ts";
 import { retrieveForChat } from "./knowledge.ts";
+import { loadForChat, MAX_ATTACHMENTS_PER_MESSAGE } from "./attachments.ts";
+import type { Storage } from "./storage.ts";
+import { deriveState, renderDiagnosticContext, renderEquipmentContext, type EquipmentForPrompt, type MeasurementForPrompt, type SessionForPrompt, type StepRow } from "../diagnostics/engine.ts";
 import { pg, type Db } from "./supabase.ts";
 
 export const MAX_CONTENT_CHARS = 20_000;
@@ -32,6 +35,9 @@ export interface ChatDeps {
   env: Env;
   user: AuthUser;
   admin: Db;
+  /** Caller-scoped client (RLS): used to read the user's own equipment and diagnostic sessions. */
+  db: Db;
+  storage: Storage;
   requestId: string;
   ctx: ExecutionContextLike;
   providers: RouterOptions["providers"];
@@ -46,6 +52,9 @@ interface ValidChatRequest {
   replacesMessageId: string | undefined;
   unitSystem: UnitSystem;
   research: boolean;
+  attachmentIds: string[];
+  equipmentId: string | undefined;
+  diagnosticSessionId: string | undefined;
 }
 
 export function validateChatRequest(body: Record<string, unknown>): ValidChatRequest {
@@ -54,9 +63,15 @@ export function validateChatRequest(body: Record<string, unknown>): ValidChatReq
   const regenerate = body.regenerate === true;
   const content = typeof body.content === "string" ? body.content.trim() : "";
   if (!regenerate && (content.length < 1 || content.length > MAX_CONTENT_CHARS)) throw invalid("content", `1 to ${MAX_CONTENT_CHARS} characters`);
-  if (Array.isArray(body.attachment_ids) && body.attachment_ids.length > 0) {
-    throw invalid("attachment_ids", "photo and PDF analysis is not available on the server yet");
+  let attachmentIds: string[] = [];
+  if (body.attachment_ids !== undefined) {
+    if (!Array.isArray(body.attachment_ids) || body.attachment_ids.length > MAX_ATTACHMENTS_PER_MESSAGE || !body.attachment_ids.every(isUuid)) {
+      throw invalid("attachment_ids", `up to ${MAX_ATTACHMENTS_PER_MESSAGE} attachment ids`);
+    }
+    attachmentIds = [...new Set(body.attachment_ids as string[])];
   }
+  if (body.user_equipment_id !== undefined && body.user_equipment_id !== null && !isUuid(body.user_equipment_id)) throw invalid("user_equipment_id", "must be a UUID");
+  if (body.diagnostic_session_id !== undefined && body.diagnostic_session_id !== null && !isUuid(body.diagnostic_session_id)) throw invalid("diagnostic_session_id", "must be a UUID");
   let mode: AIMode | undefined;
   if (body.mode !== undefined) {
     if (typeof body.mode !== "string" || !(AI_MODES as readonly string[]).includes(body.mode)) throw invalid("mode", "unknown mode");
@@ -68,6 +83,8 @@ export function validateChatRequest(body: Record<string, unknown>): ValidChatReq
   return {
     conversationId: body.conversation_id, clientMessageId: body.client_message_id, content, mode, regenerate,
     replacesMessageId: body.replaces_message_id as string | undefined, unitSystem, research: body.research === true,
+    attachmentIds, equipmentId: (body.user_equipment_id as string | null | undefined) ?? undefined,
+    diagnosticSessionId: (body.diagnostic_session_id as string | null | undefined) ?? undefined,
   };
 }
 
@@ -106,6 +123,8 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
       : "You've reached this month's answer limit for your plan.");
   }
 
+  if (r.attachmentIds.length > 0) checkImageQuota(limits.daily_image_analyses, usage.daily_image_analyses, r.attachmentIds.length);
+
   // 2. Conversation (created on first message with the client's UUID) and the user's message.
   const conv = await ensureConversation(admin, user.id, r.conversationId, r.mode);
   let userMessage: MsgRow;
@@ -122,14 +141,31 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
   // Anything after the user message (an earlier reply, or a retry's partial reply) is replaced.
   await admin.delete("messages", `conversation_id=eq.${pg(conv.id)}&user_id=eq.${pg(user.id)}&created_at=gt.${pg(userMessage.created_at)}`);
 
-  const mode: AIMode = r.mode ?? (r.regenerate ? conv.mode : suggestMode(userMessage.content).mode);
+  // Attachments: the request's (new message) or the ones already on the message being regenerated.
+  let attachmentIds = r.attachmentIds;
+  if (r.regenerate) {
+    attachmentIds = (await admin.select<{ id: string }>("message_attachments", `select=id&message_id=eq.${pg(userMessage.id)}&user_id=eq.${pg(user.id)}&order=created_at.asc`)).map((a) => a.id);
+    if (attachmentIds.length) checkImageQuota(limits.daily_image_analyses, usage.daily_image_analyses, attachmentIds.length);
+  }
+  const attachments = await loadForChat(admin, deps.storage, user, attachmentIds, userMessage.id);
+  if (attachments.rows.length) {
+    await admin.update("message_attachments", `user_id=eq.${pg(user.id)}&id=in.(${attachments.rows.map((a) => pg(a.id)).join(",")})`, { message_id: userMessage.id });
+  }
+
+  // Linked diagnostic session and equipment (read with the caller's token, so RLS proves ownership).
+  const linked = await loadLinkedContext(deps.db, conv.id, r);
+  const mode: AIMode = r.mode ?? (r.regenerate ? conv.mode : linked.diagnostic ? "diagnostic" : suggestMode(userMessage.content).mode);
   const modeWasSuggested = r.mode === undefined;
   if (mode === "engineering") throw invalid("mode", "Engineering mode needs the calculators, which are not available yet");
-  const route = routeForMode(mode);
+  // Photos and PDFs always go to the complex (vision-capable, stronger) model.
+  const route = attachments.blocks.length ? { purpose: "chat_complex" as const, effort: "medium" as const } : routeForMode(mode);
 
   // 3. History → provider turns, then authorized-document retrieval when it can help.
   const turns = await loadTurns(admin, user.id, conv.id);
-  const retrieved = await retrieveForChat(admin, { mode, research: r.research, text: userMessage.content, turns, requestId });
+  const lastTurn = turns.at(-1);
+  if (attachments.blocks.length && lastTurn?.role === "user") lastTurn.content = [...attachments.blocks, ...lastTurn.content];
+  const retrievalText = [userMessage.content, linked.equipment?.model_number, linked.diagnostic?.session.model_number].filter(Boolean).join("\n");
+  const retrieved = await retrieveForChat(admin, { mode, research: r.research, text: retrievalText, turns, requestId });
   const { excerpts, used } = toExcerpts(retrieved);
 
   // 4. Start the provider stream and wait for its first event, so "no provider" is a clean HTTP error.
@@ -142,7 +178,7 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
     hasSecret: (name) => typeof (env as unknown as Record<string, unknown>)[name] === "string" && ((env as unknown as Record<string, string>)[name] ?? "").length > 0,
   };
   const gen = routeStream(route.purpose, {
-    system: buildSystemPrompt({ mode, unitSystem: r.unitSystem, excerpts }),
+    system: buildSystemPrompt({ mode, unitSystem: r.unitSystem, excerpts, context: linked.blocks }),
     turns, maxOutputTokens: limits.max_output_tokens, effort: route.effort, signal,
   }, routerOpts);
 
@@ -242,6 +278,10 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
       user_id: user.id, request_id: requestId, event_type: "chat", provider: cfg.provider, model: cfg.model,
       input_tokens: inputTokens, output_tokens: outputTokens, estimated_cost_usd: estimateCostUsd(cfg, inputTokens, outputTokens),
     }, { query: "select=id" });
+    const images = attachments.rows.filter((a) => a.kind === "image").length;
+    const pdfs = attachments.rows.length - images;
+    if (images) await admin.insert("usage_events", { user_id: user.id, request_id: requestId, event_type: "image_analysis", provider: cfg.provider, model: cfg.model, image_count: images }, { query: "select=id" });
+    if (pdfs) await admin.insert("usage_events", { user_id: user.id, request_id: requestId, event_type: "pdf_analysis", provider: cfg.provider, model: cfg.model, image_count: pdfs }, { query: "select=id" });
     if (conv.title === "New conversation" && userMessage.content) {
       await admin.update("conversations", `id=eq.${pg(conv.id)}&user_id=eq.${pg(user.id)}&title=eq.${pg("New conversation")}`, { title: titleFrom(userMessage.content) });
     }
@@ -256,6 +296,52 @@ export async function handleChatStream(deps: ChatDeps, body: Record<string, unkn
       "x-accel-buffering": "no",
     },
   });
+}
+
+function checkImageQuota(limit: number | null, used: number, adding: number): void {
+  if (limit === null || limit <= 0) throw new HttpError("quota_exceeded", "Photo and PDF analysis isn't included in your plan.");
+  if (used + adding > limit) throw new HttpError("quota_exceeded", `You've reached today's photo and PDF analysis limit (${limit}) for your plan.`);
+}
+
+interface LinkedContext {
+  blocks: string[];
+  equipment: EquipmentForPrompt | null;
+  diagnostic: { session: SessionForPrompt } | null;
+}
+
+async function loadLinkedContext(db: Db, conversationId: string, r: ValidChatRequest): Promise<LinkedContext> {
+  // A request may link (or keep) a session/equipment; otherwise use what the conversation already has.
+  const conv = (await db.select<{ user_equipment_id: string | null; diagnostic_session_id: string | null }>("conversations",
+    `select=user_equipment_id,diagnostic_session_id&id=eq.${pg(conversationId)}`))[0];
+  const equipmentId = r.equipmentId ?? conv?.user_equipment_id ?? undefined;
+  const sessionId = r.diagnosticSessionId ?? conv?.diagnostic_session_id ?? undefined;
+  const out: LinkedContext = { blocks: [], equipment: null, diagnostic: null };
+
+  if (sessionId) {
+    const s = (await db.select<SessionForPrompt & { id: string; user_equipment_id: string | null }>("diagnostic_sessions",
+      `select=id,user_equipment_id,equipment_type,manufacturer_name,model_number,reported_symptoms,fault_codes,status&id=eq.${pg(sessionId)}`))[0];
+    if (!s) throw invalid("diagnostic_session_id", "diagnostic session not found");
+    const [steps, ms] = await Promise.all([
+      db.select<StepRow>("diagnostic_steps", `select=step_index,kind,description,purpose,result,finding_status&session_id=eq.${pg(s.id)}`),
+      db.select<MeasurementForPrompt>("diagnostic_measurements", `select=measurement_type,value,unit,measurement_point,measured_at&session_id=eq.${pg(s.id)}&order=measured_at.asc&limit=200`),
+    ]);
+    out.diagnostic = { session: s };
+    out.blocks.push(renderDiagnosticContext(s, deriveState(steps), ms));
+  }
+  const eqId = equipmentId ?? undefined;
+  if (eqId) {
+    const e = (await db.select<EquipmentForPrompt>("user_equipment", `select=equipment_type,manufacturer_name,model_number,nameplate&id=eq.${pg(eqId)}`))[0];
+    if (!e) throw invalid("user_equipment_id", "equipment not found");
+    out.equipment = e;
+    out.blocks.push(renderEquipmentContext(e));
+  }
+  if ((r.equipmentId && r.equipmentId !== conv?.user_equipment_id) || (r.diagnosticSessionId && r.diagnosticSessionId !== conv?.diagnostic_session_id)) {
+    const patch: Record<string, string> = {};
+    if (r.equipmentId) patch.user_equipment_id = r.equipmentId;
+    if (r.diagnosticSessionId) patch.diagnostic_session_id = r.diagnosticSessionId;
+    await db.update("conversations", `id=eq.${pg(conversationId)}`, patch);
+  }
+  return out;
 }
 
 async function ensureConversation(admin: Db, userId: string, id: string, mode: AIMode | undefined): Promise<{ id: string; mode: AIMode; title: string }> {

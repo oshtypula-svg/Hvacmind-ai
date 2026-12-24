@@ -53,9 +53,12 @@ Messages never include stack traces, secrets, provider raw errors, or other user
 | `POST /v1/equipment/scan-results` | Normalize on-device OCR output, match manufacturer/model | `NameplateScanResult` → `NameplateScanReview` |
 | `GET/POST /v1/equipment`, `GET/PATCH/DELETE /v1/equipment/{id}` | Equipment library | `UserEquipment` |
 | `POST /v1/documents/search` | Hybrid document search (Pro) | `DocumentSearchRequest` → `DocumentSearchHit[]` |
-| `POST /v1/diagnostics`, `GET/PATCH /v1/diagnostics/{id}` | Diagnostic sessions | session + `DiagnosticState` |
+| `GET/POST /v1/diagnostics`, `GET/PATCH /v1/diagnostics/{id}` | Diagnostic sessions | session + `DiagnosticState` |
+| `POST /v1/diagnostics/{id}/steps`, `PATCH /v1/diagnostics/{id}/steps/{step_id}` | Add a step, record its result/finding | step |
 | `POST /v1/diagnostics/{id}/measurements` | Add measurement | `MeasurementInput` → measurement |
 | `POST /v1/diagnostics/{id}/resolve` | Record final repair/outcome, optionally share (consent) | `ResolveDiagnosticRequest` |
+| `GET/PATCH /v1/preferences` | User preferences incl. `consent_share_repairs` | preferences |
+| `GET /v1/review/repair-cases`, `POST /v1/review/repair-cases/{id}` | Reviewer queue (reviewer/admin only) | approve / reject / needs_info |
 | `POST /v1/messages/{id}/feedback` | 👍/👎 | `FeedbackRequest` → 204 |
 | `POST /v1/subscriptions/verify` | Verify StoreKit 2 signed transaction | `VerifySubscriptionRequest` → `Entitlements` |
 | `GET /v1/usage` | Usage vs limits | → `UsageSummary` |
@@ -117,3 +120,15 @@ Chat stream behaviour:
 - `GET /v1/conversations/{id}` returns `citations` on assistant messages (saved snapshot: still renders if the document is later removed; `document_chunk_id` becomes null then).
 - `research: true` on `POST /v1/chat/stream` forces retrieval in any mode.
 - The saved assistant `content` has invalid citation markers removed, so it can differ slightly from the streamed text.
+
+## Phase 4 implementation notes (v1, 2026-12-24)
+
+- Upload flow: `POST /v1/attachments` `{kind, mime_type, byte_size, sha256, conversation_id?}` → `{attachment, upload: {url, token, expires_in}}`. The client `PUT`s the bytes to `upload.url` with no Authorization header, then calls `POST /v1/attachments/{id}/complete`. On a size, signature or hash mismatch the server deletes the row and file and returns 400. Allowed: `image/jpeg`, `image/png`, `application/pdf`; size limit from the plan (`max_attachment_bytes`, default 10 MB).
+- `POST /v1/chat/stream` accepts up to 6 `attachment_ids` (ready, unlinked or already on the same message). They are linked to the user message. A regenerate reuses the message's attachments. With attachments the request is routed to the diagnostic model; it needs image quota (402 `quota_exceeded` when the plan allows none or the day's limit is reached).
+- `user_equipment_id` / `diagnostic_session_id` on the chat request link the conversation; a linked session defaults the mode to `diagnostic`. The server reads both under the caller's RLS.
+- `POST /v1/equipment/scan-results` `{lines, fields}` → `{fields, matched_manufacturer_id, matched_equipment_model_id, warnings}`. Field keys are snake_case (`model_number`, `serial_number`, …); each field has `value`, `unit?`, `confidence`, `source`.
+- `POST /v1/equipment` with `confirmed: true` sets `confirmed_at`.
+- Measurements are validated per type (allowed units, non-negative where physical); 400 `validation_failed` with a message otherwise.
+- Session status: `open → resolved | abandoned`, `abandoned → open`; resolved is final (409). Steps and measurements need an open session.
+- `POST /v1/diagnostics/{id}/resolve` `{final_repair, repair_outcome, share_as_repair_case}`: sharing requires `consent_share_repairs` (400 `validation_failed` otherwise) and creates a `repair_cases` row with status `submitted`. Symptoms and repair text are anonymized; no serial number or location is copied. `submitted_by` is stored on the row for access control; reviewers work from the case content.
+- Cron `15 7 * * *` runs `purge_expired_conversations` and `purge_orphan_attachments('24 hours')`, deleting the returned Storage objects.

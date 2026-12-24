@@ -13,6 +13,7 @@ struct RootView: View {
     @State private var chatKey = UUID()
     @State private var isSidebarOpen = false
     @State private var route: SidebarRoute?
+    @State private var pendingEquipment: EquipmentItem?
 
     private var store: ConversationStore { ConversationStore(context: context, attachments: deps.attachmentStore, sync: deps.sync) }
 
@@ -30,7 +31,8 @@ struct RootView: View {
                         }
                     }
                     .navigationDestination(item: $route) { destination in
-                        RouteView(route: destination)
+                        RouteView(route: destination, pendingEquipment: $pendingEquipment,
+                                  onDiscuss: discuss, onStartDiagnostic: startDiagnostic)
                     }
                 }
                 .offset(x: isSidebarOpen ? drawerWidth : 0)
@@ -89,6 +91,21 @@ struct RootView: View {
         chatKey = UUID()
     }
 
+    /// Starts a new chat linked to a diagnostic session; the backend adds the session as context.
+    private func discuss(_ session: DiagnosticSession) {
+        newChat()
+        chat?.linkedSessionID = session.id
+        chat?.linkedEquipmentID = session.userEquipmentId
+        chat?.linkedTitle = session.title
+        chat?.selectMode(.diagnostic)
+        route = nil
+    }
+
+    private func startDiagnostic(_ equipment: EquipmentItem) {
+        pendingEquipment = equipment
+        route = .diagnostics
+    }
+
     private func open(_ convo: ConversationRecord) {
         chat?.stop()
         chat = makeModel(for: convo)
@@ -114,20 +131,21 @@ struct RootView: View {
 
 private struct RouteView: View {
     let route: SidebarRoute
+    @Binding var pendingEquipment: EquipmentItem?
+    var onDiscuss: (DiagnosticSession) -> Void
+    var onStartDiagnostic: (EquipmentItem) -> Void
 
     var body: some View {
         switch route {
         case .settings:
             SettingsView()
         case .diagnostics:
-            PlannedFeatureView(route: route, phase: "Phase 4",
-                               detail: "Structured diagnostic sessions that track symptoms, measurements, completed tests, confirmed findings and the final repair.")
+            DiagnosticsListView(onDiscuss: onDiscuss, pendingEquipment: $pendingEquipment)
         case .equipment:
-            PlannedFeatureView(route: route, phase: "Phase 4",
-                               detail: "Scan nameplates with on-device text recognition, confirm the extracted fields, and save equipment you can link to conversations.")
+            EquipmentListView(onStartDiagnostic: onStartDiagnostic)
         case .documents:
-            PlannedFeatureView(route: route, phase: "Phase 3",
-                               detail: "Search authorized manufacturer documentation with page-level citations.")
+            PlannedFeatureView(route: route, phase: "a later release",
+                               detail: "Browse and search the authorized manual library directly. Today, answers in chat already cite library pages when a matching manual is available.")
         case .tools:
             PlannedFeatureView(route: route, phase: "Phase 5",
                                detail: "Deterministic, unit-tested HVAC calculators: superheat, subcooling, Ohm's law, airflow, duct sizing and more.")

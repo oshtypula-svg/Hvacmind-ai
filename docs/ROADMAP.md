@@ -26,7 +26,7 @@ Each phase ends with tests passing in CI, `DEVELOPMENT_STATUS.md` updated, and a
 5. Citation-accuracy and fabrication evals.
 - Exit: retrieval evals pass thresholds; every citation maps to a retrieved chunk.
 
-## Phase 4: Equipment and diagnostics
+## Phase 4: Equipment and diagnostics (code complete 2026-12-24; needs HVAC professional review before release)
 - Nameplate scanner (Apple Vision OCR on device) → field extraction with confidence → user confirmation → equipment library.
 - Photo and PDF analysis via multimodal provider, observation vs interpretation labeling.
 - Structured diagnostic sessions: state machine, measurements with units, findings classification, resolve + repair outcome, consented repair-case submission + reviewer queue.

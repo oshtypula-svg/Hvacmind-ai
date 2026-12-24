@@ -25,6 +25,18 @@ struct ChatScreen: View {
                 messageList
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if model.linkedSessionID != nil || model.linkedEquipmentID != nil {
+                Label(model.linkedTitle.map { "Linked: \($0)" } ?? (model.linkedSessionID != nil ? "Linked to a diagnostic session" : "Linked to equipment"),
+                      systemImage: "link")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ComposerView(model: model, focus: $composerFocused,
                          onCamera: { showCamera = true },

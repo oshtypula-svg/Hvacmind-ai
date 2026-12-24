@@ -26,10 +26,14 @@ public struct RemoteChatProvider: ChatStreamingProvider {
         public var unitSystem: String
         public var regenerate: Bool?
         public var replacesMessageId: UUID?
+        public var attachmentIds: [UUID]?
+        public var diagnosticSessionId: UUID?
+        public var userEquipmentId: UUID?
 
         enum CodingKeys: String, CodingKey {
             case conversationId = "conversation_id", clientMessageId = "client_message_id", content, mode, research
             case unitSystem = "unit_system", regenerate, replacesMessageId = "replaces_message_id"
+            case attachmentIds = "attachment_ids", diagnosticSessionId = "diagnostic_session_id", userEquipmentId = "user_equipment_id"
         }
     }
 
@@ -37,14 +41,10 @@ public struct RemoteChatProvider: ChatStreamingProvider {
         guard let lastUser = request.turns.last(where: { $0.role == .user }) else {
             throw ChatProviderError(code: "validation_failed", message: "There is no message to answer.", retryable: false)
         }
-        if !lastUser.attachments.isEmpty && request.intent != .regenerate {
-            throw ChatProviderError(code: "attachments_unsupported",
-                                    message: "Photos and PDFs can't be analyzed by the AI yet. Remove the attachment and send your question as text.",
-                                    retryable: false)
-        }
         var body = Body(conversationId: request.conversationID, clientMessageId: request.userMessageID ?? UUID(),
                         content: lastUser.text, mode: request.mode.rawValue, research: request.research,
-                        unitSystem: request.unitSystem.rawValue, regenerate: nil, replacesMessageId: nil)
+                        unitSystem: request.unitSystem.rawValue, regenerate: nil, replacesMessageId: nil,
+                        attachmentIds: nil, diagnosticSessionId: request.diagnosticSessionID, userEquipmentId: request.equipmentID)
         switch request.intent {
         case .send: break
         case .regenerate: body.regenerate = true
@@ -54,13 +54,21 @@ public struct RemoteChatProvider: ChatStreamingProvider {
     }
 
     public func stream(_ request: ChatRequest) -> AsyncThrowingStream<ChatStreamEvent, Error> {
+        let baseURL = self.baseURL
         let http = self.http
         let accessToken = self.accessToken
         let url = baseURL.appendingPathComponent("v1/chat/stream")
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let body = try Self.body(for: request)
+                    var body = try Self.body(for: request)
+                    // Photos and PDFs on a new message are uploaded first (regenerate reuses the server's copies).
+                    if request.intent != .regenerate, let lastUser = request.turns.last(where: { $0.role == .user }), !lastUser.attachments.isEmpty {
+                        let api = HVACMindAPI(baseURL: baseURL, http: http, accessToken: accessToken)
+                        var ids: [UUID] = []
+                        for a in lastUser.attachments { ids.append(try await api.uploadAttachment(a)) }
+                        body.attachmentIds = ids
+                    }
                     let token = try await accessToken()
                     var req = URLRequest(url: url)
                     req.httpMethod = "POST"
@@ -150,9 +158,9 @@ public struct RemoteConversationDetail: Decodable, Sendable {
 
 /// REST calls for conversation sync. All requests carry the user's access token.
 public struct HVACMindAPI: Sendable {
-    private let baseURL: URL
-    private let http: any HTTPClient
-    private let accessToken: @Sendable () async throws -> String
+    let baseURL: URL
+    let http: any HTTPClient
+    let accessToken: @Sendable () async throws -> String
 
     public init(baseURL: URL, http: any HTTPClient, accessToken: @escaping @Sendable () async throws -> String) {
         self.baseURL = baseURL
@@ -182,7 +190,11 @@ public struct HVACMindAPI: Sendable {
         _ = try await send("DELETE", "v1/conversations/\(id.uuidString.lowercased())", allowNotFound: true)
     }
 
-    private func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil, allowNotFound: Bool = false) async throws -> Data {
+    func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil, allowNotFound: Bool = false) async throws -> Data {
+        try await send(method, path, query: query, json: try body.map { try JSONSerialization.data(withJSONObject: $0) }, allowNotFound: allowNotFound)
+    }
+
+    func send(_ method: String, _ path: String, query: [URLQueryItem] = [], json: Data?, allowNotFound: Bool = false) async throws -> Data {
         var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { comps.queryItems = query }
         let token = try await accessToken()
@@ -190,9 +202,9 @@ public struct HVACMindAPI: Sendable {
         req.httpMethod = method
         req.timeoutInterval = 30
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        if let body {
+        if let json {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            req.httpBody = json
         }
         let (data, response) = try await http.data(for: req)
         if allowNotFound && response.statusCode == 404 { return Data() }

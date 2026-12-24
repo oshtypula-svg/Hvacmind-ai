@@ -16,6 +16,10 @@ final class ChatViewModel {
     private(set) var isStreaming = false
     private(set) var editingMessageID: UUID?
     var errorMessage: String?
+    /// Set when a chat is started from a diagnostic session or a piece of equipment; saved on the conversation.
+    var linkedSessionID: UUID?
+    var linkedEquipmentID: UUID?
+    var linkedTitle: String?
 
     private let store: ConversationStore
     private let provider: any ChatStreamingProvider
@@ -28,6 +32,8 @@ final class ChatViewModel {
         self.provider = provider
         self.mode = conversation?.mode ?? defaultMode
         self.sequence = conversation?.messages.map(\.sequence).max() ?? 0
+        self.linkedSessionID = conversation?.diagnosticSessionID
+        self.linkedEquipmentID = conversation?.equipmentID
     }
 
     var messages: [MessageRecord] { conversation?.orderedMessages ?? [] }
@@ -70,6 +76,8 @@ final class ChatViewModel {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let convo = conversation ?? store.createConversation(mode: mode)
         conversation = convo
+        if convo.diagnosticSessionID == nil { convo.diagnosticSessionID = linkedSessionID }
+        if convo.equipmentID == nil { convo.equipmentID = linkedEquipmentID }
 
         var replacedID: UUID?
         if let editingID = editingMessageID, let original = convo.messages.first(where: { $0.id == editingID }) {
@@ -153,7 +161,8 @@ final class ChatViewModel {
                 })
             }
         let request = ChatRequest(conversationID: convo.id, turns: turns, mode: mode, research: researchEnabled, unitSystem: unitSystem,
-                                  userMessageID: userMessageID, intent: intent)
+                                  userMessageID: userMessageID, intent: intent,
+                                  diagnosticSessionID: convo.diagnosticSessionID, equipmentID: convo.equipmentID)
         let provider = self.provider
         isStreaming = true
         errorMessage = nil
