@@ -117,6 +117,25 @@ public struct RemoteMessage: Decodable, Sendable, Equatable {
     public var status: String
     public var mode: String?
     public var createdAt: Date
+    /// Present on assistant messages that cited retrieved documents (Phase 3). Optional so older servers decode.
+    public var citations: [RemoteCitation]?
+}
+
+/// Citation as returned by the REST API. Decoded with `JSONDecoder.hvacMindAPI` (snake_case → camelCase),
+/// so its property names differ from `Citation`'s explicit coding keys; `citation` converts it.
+public struct RemoteCitation: Decodable, Sendable, Equatable {
+    public var ordinal: Int
+    public var manufacturer: String?
+    public var documentTitle: String
+    public var documentRevision: String?
+    public var pageNumber: Int?
+    public var sectionTitle: String?
+    public var sourceUrl: String?
+
+    public var citation: Citation {
+        Citation(ordinal: ordinal, manufacturer: manufacturer, documentTitle: documentTitle, documentRevision: documentRevision,
+                 pageNumber: pageNumber, sectionTitle: sectionTitle, sourceURL: sourceUrl.flatMap(URL.init(string:)))
+    }
 }
 
 public struct RemoteConversationDetail: Decodable, Sendable {

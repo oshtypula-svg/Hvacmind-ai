@@ -54,6 +54,10 @@ struct MessageRow: View {
             } else {
                 MarkdownView(text: message.content)
             }
+            let citations = message.citations
+            if !citations.isEmpty {
+                SourcesView(citations: citations)
+            }
             switch message.status {
             case .stopped:
                 Text("Stopped").font(.footnote).foregroundStyle(.secondary)
@@ -171,5 +175,38 @@ struct AttachmentThumb: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(kind == .pdf ? "PDF \(title)" : "Photo")
+    }
+}
+
+/// Expandable list of the documents a reply cited. Every entry comes from a document the
+/// backend retrieved for this answer; numbers match the [n] markers in the text.
+struct SourcesView: View {
+    let citations: [Citation]
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(citations, id: \.ordinal) { c in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("[\(c.ordinal)]").font(.footnote.monospacedDigit().weight(.semibold))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(c.referenceLine).font(.footnote)
+                            if let url = c.sourceURL {
+                                Link("Open source", destination: url).font(.footnote)
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            Label(citations.count == 1 ? "1 source" : "\(citations.count) sources", systemImage: "book.closed")
+                .font(.footnote.weight(.semibold))
+        }
+        .tint(.secondary)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: Theme.cornerRadius).fill(Color.secondary.opacity(0.08)))
     }
 }

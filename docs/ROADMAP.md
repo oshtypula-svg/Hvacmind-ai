@@ -18,7 +18,7 @@ Each phase ends with tests passing in CI, `DEVELOPMENT_STATUS.md` updated, and a
 5. iOS: Sign in with Apple via Supabase Auth, Keychain token storage, `RemoteChatProvider`, conversation sync.
 - Exit: end-to-end chat on TestFlight-less dev build; abuse/quota tests; no secrets in app binary (verified by string scan in CI).
 
-## Phase 3: Technical knowledge
+## Phase 3: Technical knowledge (code complete 2026-12-24; first documents wait on owner permission records)
 1. Admin ingestion CLI/Worker job: upload authorized PDF → validate → extract text per page (preserve page numbers) → detect manufacturer/models/doc type/revision → chunk by section → embed → store; duplicate detection by SHA-256; version history; removal.
 2. Licensing workflow: `license_status` + `document_permissions`; nothing is retrievable without an `internal_retrieval` grant.
 3. Hybrid retrieval wired into chat; citations UI (expandable references with page, revision, link).

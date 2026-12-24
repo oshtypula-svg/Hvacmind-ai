@@ -169,8 +169,10 @@ final class ChatViewModel {
                         finish = reason
                     case .meta(_, _, let isMock, _):
                         assistant.isMock = isMock
-                    case .citation, .modeSuggestion, .usage:
-                        break // Citations and usage display arrive with the backend (Phases 2–3).
+                    case .citation(let citation):
+                        assistant.citations = Citation.merging(citation, into: assistant.citations)
+                    case .modeSuggestion, .usage:
+                        break
                     }
                 }
                 if Task.isCancelled { finish = .cancelled }

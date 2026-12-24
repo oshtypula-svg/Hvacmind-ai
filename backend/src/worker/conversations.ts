@@ -1,4 +1,4 @@
-import { AI_MODES, type AIMode, type Conversation, type Message, type Page } from "../contracts/api.ts";
+import { AI_MODES, type AIMode, type Citation, type Conversation, type Message, type Page } from "../contracts/api.ts";
 import type { AuthUser } from "./auth.ts";
 import { HttpError, isUuid } from "./http.ts";
 import { pg, type Db } from "./supabase.ts";
@@ -40,6 +40,11 @@ export async function createConversation(db: Db, user: AuthUser, body: Record<st
   return existing;
 }
 
+interface CitationRow {
+  message_id: string; ordinal: number; document_chunk_id: string | null; manufacturer_name: string | null; document_title: string;
+  document_revision: string | null; page_number: number | null; section_title: string | null; source_url: string | null;
+}
+
 export async function getConversation(db: Db, id: string): Promise<Conversation & { messages: Message[] }> {
   if (!isUuid(id)) throw new HttpError("not_found", "Conversation not found.");
   const conv = await getConversationRow(db, id);
@@ -50,7 +55,21 @@ export async function getConversation(db: Db, id: string): Promise<Conversation 
     ? await db.select<{ message_id: string; rating: -1 | 1 }>("response_feedback", `select=message_id,rating&message_id=in.(${msgs.map((m) => pg(m.id)).join(",")})`)
     : [];
   const fb = new Map(feedback.map((f) => [f.message_id, f.rating]));
-  return { ...conv, messages: msgs.map((m) => ({ ...m, attachments: [], citations: [], feedback: fb.get(m.id) ?? null })) };
+  const assistantIds = msgs.filter((m) => m.role === "assistant").map((m) => pg(m.id));
+  const citationRows = assistantIds.length
+    ? await db.select<CitationRow>("citations",
+      `select=message_id,ordinal,document_chunk_id,manufacturer_name,document_title,document_revision,page_number,section_title,source_url&message_id=in.(${assistantIds.join(",")})&order=ordinal.asc`)
+    : [];
+  const cites = new Map<string, Citation[]>();
+  for (const c of citationRows) {
+    const list = cites.get(c.message_id) ?? [];
+    list.push({
+      ordinal: c.ordinal, manufacturer: c.manufacturer_name, document_title: c.document_title, document_revision: c.document_revision,
+      page_number: c.page_number, section_title: c.section_title, source_url: c.source_url, document_chunk_id: c.document_chunk_id,
+    });
+    cites.set(c.message_id, list);
+  }
+  return { ...conv, messages: msgs.map((m) => ({ ...m, attachments: [], citations: cites.get(m.id) ?? [], feedback: fb.get(m.id) ?? null })) };
 }
 
 export async function updateConversation(db: Db, id: string, body: Record<string, unknown>): Promise<Conversation> {

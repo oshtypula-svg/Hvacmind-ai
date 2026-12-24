@@ -304,6 +304,82 @@ test("get conversation returns messages with feedback", async () => {
   assert.deepEqual(conv.messages.map((m) => [m.role, m.feedback]), [["user", null], ["assistant", 1]]);
 });
 
+// --- Phase 3: retrieval and citations ------------------------------------------
+
+const TEST_CHUNK = {
+  chunk_id: "d0000000-0000-4000-8000-000000000001", document_id: "d0000000-0000-4000-8000-0000000000d1",
+  document_version_id: "d0000000-0000-4000-8000-0000000000e1", manufacturer: "TEST Manufacturer",
+  document_title: "TEST Heat Pump Service Manual", document_revision: "TEST Rev 1", page_start: 14, page_end: 14,
+  section_title: "DEFROST BOARD", content: "TEST synthetic text: the defrost board jumper selects the defrost interval.",
+  source_url: null, may_quote: false, model_numbers: ["TSTHP024"],
+};
+
+function scripted(reply: string, seen: { system?: string }[] = []): AIProvider {
+  return {
+    id: "mock", isMock: true, supportsImages: () => false, supportsDocuments: () => false,
+    async *stream(_model, req) {
+      seen.push({ system: req.system });
+      yield { type: "delta", text: reply };
+      yield { type: "usage", inputTokens: 5, outputTokens: 5 };
+      yield { type: "finish", reason: "stop" };
+    },
+  };
+}
+
+test("research answers get excerpts in the prompt, citation events for cited excerpts only, and saved citations", async () => {
+  db.library.push(TEST_CHUNK);
+  const seen: { system?: string }[] = [];
+  const body = chatBody({ content: "What does the defrost board jumper do on a TST-HP024?", mode: "research" });
+  const evs = await sse(await call("POST", "/v1/chat/stream", { body, providers: { mock: scripted("It sets the defrost interval [1]. Also see [7].", seen) } }));
+  assert.match(seen[0]!.system!, /<excerpt ordinal="1">/);
+  assert.match(seen[0]!.system!, /TEST synthetic text: the defrost board jumper/);
+  assert.match(seen[0]!.system!, /paraphrase only, do not quote/);
+  assert.deepEqual(db.retrievalCalls[0]!.filter_model_numbers, ["TSTHP024"]);
+
+  const cites = evs.filter((e) => e.type === "citation");
+  assert.equal(cites.length, 1);
+  assert.deepEqual(cites[0], { type: "citation", citation: {
+    ordinal: 1, manufacturer: "TEST Manufacturer", document_title: "TEST Heat Pump Service Manual", document_revision: "TEST Rev 1",
+    page_number: 14, section_title: "DEFROST BOARD", source_url: null, document_chunk_id: TEST_CHUNK.chunk_id } });
+  const order = evs.map((e) => e.type);
+  assert.ok(order.indexOf("citation") > order.lastIndexOf("delta") && order.indexOf("citation") < order.indexOf("done"));
+
+  const meta = evs[0]!;
+  if (meta.type !== "meta") return assert.fail("no meta");
+  const saved = db.tables.messages!.find((m) => m.id === meta.assistant_message_id)!;
+  assert.equal(saved.content, "It sets the defrost interval [1]. Also see.");
+  assert.equal(db.tables.citations!.length, 1);
+  assert.equal(db.tables.citations![0]!.document_version_id, TEST_CHUNK.document_version_id);
+
+  const conv = await (await call("GET", `/v1/conversations/${body.conversation_id}`)).json() as { messages: { role: string; citations: unknown[] }[] };
+  assert.equal(conv.messages.find((m) => m.role === "assistant")!.citations.length, 1);
+});
+
+test("general questions skip retrieval; uncited research answers get a notice", async () => {
+  db.library.push(TEST_CHUNK);
+  const seen: { system?: string }[] = [];
+  await sse(await call("POST", "/v1/chat/stream", { body: chatBody({ content: "How does a heat pump move heat?", mode: "ask" }), providers: { mock: scripted("It moves heat.", seen) } }));
+  assert.equal(db.retrievalCalls.length, 0);
+  assert.match(seen[0]!.system!, /No manufacturer documentation was retrieved/);
+
+  const evs = await sse(await call("POST", "/v1/chat/stream", {
+    body: chatBody({ conversation_id: "c0000000-0000-4000-8000-000000000002", content: "Find the wiring diagram for a TEST-QX990 air handler", mode: "research" }),
+    providers: { mock: scripted("I could not find that document.") },
+  }));
+  assert.equal(db.retrievalCalls.length, 1);
+  assert.equal(evs.filter((e) => e.type === "citation").length, 0);
+  assert.match(evs.flatMap((e) => (e.type === "delta" ? [e.text] : [])).join(""), /not backed by a cited manufacturer document/);
+  assert.equal(db.tables.citations!.length, 0);
+});
+
+test("a retrieval failure does not block the answer", async () => {
+  db.failRetrieval = true;
+  const seen: { system?: string }[] = [];
+  const evs = await sse(await call("POST", "/v1/chat/stream", { body: chatBody({ mode: "diagnostic" }), providers: { mock: scripted("Check the flame sensor.", seen) } }));
+  assert.deepEqual(evs.at(-1), { type: "done", finish_reason: "stop" });
+  assert.match(seen[0]!.system!, /No manufacturer documentation was retrieved/);
+});
+
 test("unknown routes are 404 with the standard error body", async () => {
   const res = await call("GET", "/v1/nope");
   assert.equal(res.status, 404);

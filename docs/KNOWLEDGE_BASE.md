@@ -30,14 +30,33 @@ Manufacturers (target list): Lennox, Carrier, Bryant, Goodman, Amana, Trane, Ame
 8. **Activate**: set `current_version_id`, mark previous version `superseded`, status `active`.
 9. **Fault codes**: extracted candidates stored only with `source_chunk_id`; `verified=false` until an admin confirms against the page.
 
+## Library tool (implemented in Phase 3)
+
+Runs on an administrator's machine with the Supabase secret key in the environment (never as an argument):
+
+```bash
+cd backend
+export SUPABASE_URL=https://<ref>.supabase.co SUPABASE_SECRET_KEY=...   # from the Supabase dashboard; never commit
+npm run library -- inspect manual.pdf                       # offline: pages, chunks, model candidates, scanned-page warning
+npm run library -- add-manufacturer --name "Lennox" --slug lennox
+npm run library -- add manual.pdf --title "..." --type service_manual --manufacturer lennox --revision "..." --source-url "..."
+npm run library -- grant <document-id> --permission internal_retrieval --basis "Written permission from <who>, <date>, ref <id>"
+npm run library -- grant <document-id> --permission quote_excerpts --basis "..."   # optional: allows short quotes
+npm run library -- remove <document-id> --reason "..."
+```
+
+`add` with `--document-id` stores a new revision; the previous one becomes `superseded` and is no longer retrieved. Every ingest and removal is written to `audit_logs`.
+
+Not yet implemented: OCR for scanned PDFs, embeddings (needs an approved embedding provider), automatic fault-code extraction.
+
 ## Retrieval (RAG)
 
 1. Extract equipment info from the question + conversation + linked equipment (manufacturer, model, fault codes).
 2. Decide if retrieval is needed (Research mode, model numbers, fault codes, "spec/manual/wiring" terms, diagnostic mode).
 3. Call `search_document_chunks` with filters (manufacturer, doc types, model numbers).
-4. Rank with reciprocal-rank fusion (full-text + vector + exact model match); cap to ≤ 8 chunks and a token budget.
+4. Rank with reciprocal-rank fusion (full-text + vector + exact model match); cap to ≤ 8 chunks and a 12,000-character budget. Full-text terms are ORed so the best partial match ranks first.
 5. Pass excerpts as untrusted data with ordinal labels.
-6. Generate; validate that every `[n]` maps to a passed excerpt; emit citation events and persist `citations` rows.
+6. Generate; validate that every `[n]` maps to a passed excerpt; emit citation events and persist `citations` rows for valid ones only; strip invalid markers from the saved reply; add a notice to uncited Research answers.
 7. Communicate missing or conflicting evidence (e.g. two revisions disagree → show both with revisions).
 
 ## Embedding model changes

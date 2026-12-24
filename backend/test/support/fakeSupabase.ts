@@ -38,8 +38,12 @@ export function userClaims(sub: string, overrides: Row = {}): Row {
 export class FakeSupabase {
   tables: Record<string, Row[]> = {
     profiles: [], subscriptions: [], plan_limits: [], ai_provider_configurations: [], conversations: [],
-    messages: [], usage_events: [], response_feedback: [],
+    messages: [], usage_events: [], response_feedback: [], citations: [],
   };
+  /** Licensed, granted chunks visible to `retrieve_document_chunks` (synthetic TEST data only). */
+  library: Row[] = [];
+  retrievalCalls: Row[] = [];
+  failRetrieval = false;
   calls: { method: string; path: string; admin: boolean }[] = [];
   private clock = Date.parse("2026-12-01T10:00:00Z");
   private readonly keys: Keys;
@@ -86,6 +90,21 @@ export class FakeSupabase {
         monthly_output_tokens: ev.filter((e) => e.user_id === uid).reduce((s, e) => s + Number(e.output_tokens ?? 0), 0),
         global_spend_today_usd: ev.reduce((s, e) => s + Number(e.estimated_cost_usd ?? 0), 0),
       }]);
+    }
+
+    if (path === "rpc/retrieve_document_chunks") {
+      if (!admin) return Response.json({ code: "42501" }, { status: 403 });
+      if (this.failRetrieval) return Response.json({ code: "XX000" }, { status: 500 });
+      this.retrievalCalls.push(body);
+      const terms = String(body.query_text ?? "").split(" or ").filter(Boolean);
+      const models: string[] = body.filter_model_numbers ?? [];
+      const hits = this.library
+        .map((c) => ({ c, n: terms.filter((t) => String(c.content).toLowerCase().includes(t)).length + (models.some((m) => (c.model_numbers as string[] ?? []).includes(m)) ? 5 : 0) }))
+        .filter((h) => h.n > 0)
+        .sort((a, b) => b.n - a.n)
+        .slice(0, Number(body.match_count ?? 8))
+        .map(({ c, n }) => { const { model_numbers: _m, ...rest } = c; return { ...rest, score: n }; });
+      return Response.json(hits);
     }
 
     const table = this.tables[path];
